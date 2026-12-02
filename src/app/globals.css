@@ -1,14 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f6f5f1;
+  --bg-canvas: #f8f9fb;
   --bg-surface: #ffffff;
-  --bg-subtle: #efede6;
-  --text-ink: #141b24;
-  --text-muted: #5a6577;
-  --border-hairline: #e4e2da;
-  --accent-primary: #0f6e5c;
-  --accent-primary-hover: #0b5749;
+  --bg-subtle: #f2f4f7;
+  --text-ink: #101828;
+  --text-muted: #475467;
+  --border-hairline: #eaecf0;
+  --accent-primary: #0d6e5b;
+  --accent-primary-hover: #095445;
 }
 
 @theme inline {
@@ -26,7 +26,18 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom thin scrollbars for dense tables */
+.card-elevated {
+  background-color: #ffffff;
+  border: 1px solid #eaecf0;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.card-elevated:hover {
+  box-shadow: 0 4px 14px rgba(16, 24, 40, 0.06);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -37,12 +48,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d0cdc3;
+  background: #d0d5dd;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a8a498;
+  background: #98a2b3;
 }
 
 @media print {
@@ -54,7 +65,7 @@ body {
   }
   .print-only-card {
     box-shadow: none !important;
-    border: 1px solid #141b24 !important;
+    border: 1px solid #101828 !important;
     margin: 0 !important;
     width: 100% !important;
   }
