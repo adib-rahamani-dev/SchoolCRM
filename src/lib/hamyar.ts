@@ -39,13 +39,16 @@ export async function hamyarFetch<T>(
 
     const contentType = res.headers.get("content-type") || "";
     if (!contentType.includes("application/json")) {
+      const errorMsg =
+        res.status === 401
+          ? "کلید API همیار نامعتبر یا منقضی شده است (401 Unauthorized)."
+          : res.status === 403
+          ? "دسترسی این عملیات روی کلید API همیار فعال نیست (403 Forbidden)."
+          : `پاسخ غیرمنتظره از سرور همیار (کد ${res.status}).`;
       return {
         ok: false,
         status: res.status,
-        error:
-          res.status === 401
-            ? "کلید API همیار نامعتبر یا منقضی شده است (401 Unauthorized)."
-            : `پاسخ غیرمنتظره از سرور همیار (کد ${res.status}).`,
+        error: errorMsg,
       };
     }
 

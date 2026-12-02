@@ -16,6 +16,9 @@ import {
   Presentation,
   Power,
   UserPlus,
+  Link2,
+  Copy,
+  Check,
 } from "lucide-react";
 
 export interface HamyarRoom {
@@ -73,6 +76,17 @@ export function OnlineClassPanel({
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
   const [activeRoomTitle, setActiveRoomTitle] = useState("");
   const [joiningId, setJoiningId] = useState<string | null>(null);
+
+  // Classroom Link Control State
+  const [linkManagerRoomId, setLinkManagerRoomId] = useState<string | null>(
+    null
+  );
+  const [linkRole, setLinkRole] = useState<"attendee" | "host">("attendee");
+  const [linkTtl, setLinkTtl] = useState<number>(900);
+  const [generatedLinks, setGeneratedLinks] = useState<Record<string, string>>(
+    {}
+  );
+  const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
 
   const syncRooms = useCallback(
     (list: HamyarRoom[]) => {
@@ -229,6 +243,44 @@ export function OnlineClassPanel({
       }
     } finally {
       setJoiningId(null);
+    }
+  };
+
+  const handleGenerateShareLink = async (room: HamyarRoom) => {
+    setJoiningId(room.id);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/hamyar/embed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomId: room.id,
+          participantName:
+            linkRole === "host" ? "دبیر مهمان" : "دانش‌آموز کلاس",
+          externalUserId: `link-${linkRole}-${Date.now()}`,
+          role: linkRole,
+          ttlSeconds: linkTtl,
+        }),
+      });
+      const data = await res.json();
+      const url = data.embed?.embedUrl || data.embed?.url;
+      if (res.ok && url) {
+        setGeneratedLinks((prev) => ({ ...prev, [room.id]: url }));
+      } else {
+        setErrorMsg(data.error || "تولید لینک کلاس ناموفق بود.");
+      }
+    } finally {
+      setJoiningId(null);
+    }
+  };
+
+  const handleCopyLink = async (roomId: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedRoomId(roomId);
+      setTimeout(() => setCopiedRoomId(null), 2000);
+    } catch {
+      // Fallback if clipboard blocked
     }
   };
 
@@ -602,6 +654,103 @@ export function OnlineClassPanel({
                             ? "نمایش تخته"
                             : "مخفی‌سازی تخته"}
                         </button>
+
+                        <button
+                          onClick={() =>
+                            setLinkManagerRoomId((prev) =>
+                              prev === room.id ? null : room.id
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            linkManagerRoomId === room.id
+                              ? "bg-[#0F766E]/15 text-[#0F766E]"
+                              : "bg-[#F4F5F7] hover:bg-[#E5E7EB] text-[#111827]"
+                          }`}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          کنترل لینک
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Classroom Link Control Panel */}
+                    {!isStudentMode && linkManagerRoomId === room.id && (
+                      <div className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-3 text-xs">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-[#6B7280] mb-1">
+                              نوع لینک
+                            </label>
+                            <select
+                              value={linkRole}
+                              onChange={(e) =>
+                                setLinkRole(
+                                  e.target.value as "attendee" | "host"
+                                )
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF]"
+                            >
+                              <option value="attendee">لینک دانش‌آموز</option>
+                              <option value="host">لینک دبیر (میزبان)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#6B7280] mb-1">
+                              اعتبار لینک
+                            </label>
+                            <select
+                              value={linkTtl}
+                              onChange={(e) =>
+                                setLinkTtl(Number(e.target.value))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF]"
+                            >
+                              <option value={300}>۵ دقیقه</option>
+                              <option value={900}>۱۵ دقیقه</option>
+                              <option value={1800}>۳۰ دقیقه</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleGenerateShareLink(room)}
+                          disabled={joiningId === room.id}
+                          className="w-full py-2 rounded-xl bg-[#111827] text-white font-semibold cursor-pointer disabled:opacity-60"
+                        >
+                          {joiningId === room.id
+                            ? "در حال ساخت لینک..."
+                            : "تولید لینک اختصاصی ورود"}
+                        </button>
+
+                        {generatedLinks[room.id] && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              readOnly
+                              dir="ltr"
+                              value={generatedLinks[room.id]}
+                              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF] font-mono text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyLink(
+                                  room.id,
+                                  generatedLinks[room.id]
+                                )
+                              }
+                              className="p-2 rounded-lg bg-[#0F766E] text-white cursor-pointer"
+                              title="کپی لینک"
+                            >
+                              {copiedRoomId === room.id ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
