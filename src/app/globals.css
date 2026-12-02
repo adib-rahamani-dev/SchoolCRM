@@ -1,14 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f8f9fb;
+  --bg-canvas: #f4f5f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #f2f4f7;
-  --text-ink: #101828;
-  --text-muted: #475467;
-  --border-hairline: #eaecf0;
-  --accent-primary: #0d6e5b;
-  --accent-primary-hover: #095445;
+  --text-ink: #111827;
+  --text-muted: #6b7280;
+  --border-soft: #e5e7eb;
+  --accent-primary: #0f766e;
 }
 
 @theme inline {
@@ -26,16 +24,16 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.card-elevated {
+.card-clean {
   background-color: #ffffff;
-  border: 1px solid #eaecf0;
-  border-radius: 16px;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  border: 1px solid #e8eaef;
+  border-radius: 20px;
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.03);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
 }
 
-.card-elevated:hover {
-  box-shadow: 0 4px 14px rgba(16, 24, 40, 0.06);
+.card-clean:hover {
+  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.06);
 }
 
 ::-webkit-scrollbar {
@@ -48,12 +46,8 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d0d5dd;
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #98a2b3;
+  background: #d1d5db;
+  border-radius: 999px;
 }
 
 @media print {
@@ -65,7 +59,7 @@ body {
   }
   .print-only-card {
     box-shadow: none !important;
-    border: 1px solid #101828 !important;
+    border: 1px solid #111827 !important;
     margin: 0 !important;
     width: 100% !important;
   }
