@@ -6,9 +6,10 @@ import {
   type UserRole,
 } from "@/lib/security";
 
-const roleSwitchSchema = z.object({
+const loginSchema = z.object({
   role: z.enum(["admin", "deputy", "teacher", "student"]),
   name: z.string().min(2).max(80),
+  username: z.string().min(2).max(60).optional(),
 });
 
 const ROLE_DEFAULT_IDS: Record<UserRole, string> = {
@@ -34,10 +35,10 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const parsed = roleSwitchSchema.safeParse(body);
+    const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "داده‌های نشست نامعتبر است." },
+        { error: "اطلاعات ورود نامعتبر است." },
         { status: 400 }
       );
     }
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
       name: parsed.data.name,
       role: parsed.data.role,
       issuedAt: now,
-      expiresAt: now + 1000 * 60 * 60 * 8, // 8 hours
+      expiresAt: now + 1000 * 60 * 60 * 8,
     };
 
     const token = signSessionToken(payload);
@@ -63,8 +64,19 @@ export async function POST(request: Request) {
     return response;
   } catch {
     return NextResponse.json(
-      { error: "خطا در پردازش درخواست نشست." },
+      { error: "خطا در پردازش درخواست ورود." },
       { status: 500 }
     );
   }
+}
+
+export async function DELETE() {
+  const response = NextResponse.json({ ok: true });
+  response.cookies.set("schoolcrm_session", "", {
+    httpOnly: true,
+    sameSite: "strict",
+    path: "/",
+    maxAge: 0,
+  });
+  return response;
 }

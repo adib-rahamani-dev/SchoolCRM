@@ -7,9 +7,13 @@ import {
   FileCheck2,
   Users,
   Award,
+  Activity,
   Menu,
   X,
   GraduationCap,
+  Sun,
+  Moon,
+  LogOut,
 } from "lucide-react";
 import {
   ASSIGNMENTS,
@@ -31,18 +35,42 @@ import { OnlineExamPanel } from "@/components/OnlineExamPanel";
 import { ReportCardPanel } from "@/components/ReportCardPanel";
 import { ExtrasAndSecurityPanel } from "@/components/ExtrasAndSecurityPanel";
 import { StudentPortal } from "@/components/StudentPortal";
+import { LoginScreen } from "@/components/LoginScreen";
+import { MonitoringPanel } from "@/components/MonitoringPanel";
 
-const NAV_ITEMS = [
-  { id: "overview", label: "خانه", icon: Home },
-  { id: "online-class", label: "کلاس آنلاین", icon: Video },
-  { id: "exams", label: "آزمون آنلاین", icon: FileCheck2 },
-  { id: "management", label: "کلاس‌ها و حضور غیاب", icon: Users },
-  { id: "reports", label: "کارنامه و تنظیمات", icon: Award },
+interface NavItem {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  roles: UserRole[];
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "overview", label: "خانه", icon: Home, roles: ["admin", "deputy", "teacher"] },
+  { id: "online-class", label: "کلاس آنلاین", icon: Video, roles: ["admin", "deputy", "teacher"] },
+  { id: "exams", label: "آزمون آنلاین", icon: FileCheck2, roles: ["admin", "deputy", "teacher"] },
+  { id: "management", label: "کلاس‌ها و حضور غیاب", icon: Users, roles: ["admin", "deputy", "teacher"] },
+  { id: "monitoring", label: "مانیتورینگ زنده", icon: Activity, roles: ["admin", "deputy"] },
+  { id: "reports", label: "کارنامه و تنظیمات", icon: Award, roles: ["admin", "deputy"] },
 ];
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: "مدیر کل",
+  deputy: "معاون آموزشی",
+  teacher: "دبیر",
+  student: "دانش‌آموز",
+};
 
 const subscribeNoop = () => () => {};
 
 export function SchoolCrmApp() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<{
+    role: UserRole;
+    name: string;
+  } | null>(null);
+
+  const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
   const [managementSubTab, setManagementSubTab] = useState<
     "attendance" | "people" | "schedule"
@@ -52,14 +80,64 @@ export function SchoolCrmApp() {
   >("report-cards");
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [currentRole, setCurrentRole] = useState<UserRole>("admin");
 
   const [staff, setStaff] = useState<StaffMember[]>(STAFF_MEMBERS);
   const [students, setStudents] = useState<Student[]>(STUDENTS);
   const [auditLogs, setAuditLogs] = useState<AuditEvent[]>(INITIAL_AUDIT_LOGS);
   const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
 
+  const todayPersian = useSyncExternalStore(
+    subscribeNoop,
+    () =>
+      new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      }).format(new Date()),
+    () => ""
+  );
+
+  // Sync dark class to <html>
   useEffect(() => {
+    const saved = localStorage.getItem("schoolcrm_dark");
+    if (saved === "1") {
+      document.documentElement.classList.add("dark");
+      queueMicrotask(() => setDarkMode(true));
+    }
+  }, []);
+
+  const toggleDarkMode = () => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle("dark", next);
+      localStorage.setItem("schoolcrm_dark", next ? "1" : "0");
+      return next;
+    });
+  };
+
+  // Check existing HMAC session cookie
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/session")
+      .then((r) => r.json())
+      .then((d) => {
+        if (!active) return;
+        if (d.authenticated && d.session) {
+          setCurrentUser({ role: d.session.role, name: d.session.name });
+        }
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load Hamyar rooms once authenticated
+  useEffect(() => {
+    if (!currentUser) return;
     let active = true;
     fetch("/api/hamyar/rooms")
       .then((r) => r.json())
@@ -72,18 +150,7 @@ export function SchoolCrmApp() {
     return () => {
       active = false;
     };
-  }, []);
-
-  const todayPersian = useSyncExternalStore(
-    subscribeNoop,
-    () =>
-      new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      }).format(new Date()),
-    () => ""
-  );
+  }, [currentUser]);
 
   const addAuditLog = useCallback(
     (
@@ -103,8 +170,8 @@ export function SchoolCrmApp() {
         {
           id: `aud-${Date.now()}`,
           timestamp: nowStr,
-          actor: currentRole === "student" ? "دانش‌آموز" : "مدیریت",
-          role: currentRole,
+          actor: currentUser?.name || "سیستم",
+          role: currentUser?.role || "system",
           action,
           ip: "127.0.0.1",
           severity,
@@ -113,44 +180,61 @@ export function SchoolCrmApp() {
         ...prev,
       ]);
     },
-    [currentRole]
+    [currentUser]
   );
 
-  const handleModeSwitch = async (role: UserRole) => {
-    setCurrentRole(role);
-    try {
-      await fetch("/api/auth/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          role,
-          name: role === "student" ? "امیرحسین رضایی" : "دکتر سهراب مرادی",
-        }),
-      });
-    } catch {
-      // Ignore offline errors
-    }
+  const handleLogout = async () => {
+    await fetch("/api/auth/session", { method: "DELETE" });
+    setCurrentUser(null);
+    setActiveTab("overview");
   };
 
-  const isStudentMode = currentRole === "student";
-  const activeNav = NAV_ITEMS.find((n) => n.id === activeTab);
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-sm text-[#6B7280]">
+        در حال بررسی نشست امنیتی...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginScreen
+        darkMode={darkMode}
+        onToggleDark={toggleDarkMode}
+        onLoginSuccess={(user) => {
+          setCurrentUser(user);
+          setActiveTab("overview");
+        }}
+      />
+    );
+  }
+
+  const isStudentMode = currentUser.role === "student";
+  const allowedNavItems = NAV_ITEMS.filter((item) =>
+    item.roles.includes(currentUser.role)
+  );
+  const activeNav = allowedNavItems.find((n) => n.id === activeTab) || allowedNavItems[0];
 
   return (
-    <div className="min-h-screen flex bg-[#F4F5F7] text-[#111827]">
-      {/* Minimal 5-Item Sidebar */}
+    <div className="min-h-screen flex bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
+      {/* Role-Filtered Sidebar */}
       {!isStudentMode && (
         <aside className="hidden lg:flex lg:w-60 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-white border-l border-[#E8EAEF] no-print">
           <div className="h-20 px-6 flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-[#0F766E] flex items-center justify-center text-white shrink-0">
               <GraduationCap className="w-5 h-5" />
             </div>
-            <span className="text-base font-extrabold text-[#111827]">
-              مدرسه‌یار
-            </span>
+            <div>
+              <span className="text-base font-extrabold block">مدرسه‌یار</span>
+              <span className="text-[11px] text-[#6B7280]">
+                {ROLE_LABELS[currentUser.role]}
+              </span>
+            </div>
           </div>
 
           <nav className="flex-1 px-4 py-2 space-y-1.5">
-            {NAV_ITEMS.map((item) => {
+            {allowedNavItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
@@ -159,7 +243,7 @@ export function SchoolCrmApp() {
                   onClick={() => setActiveTab(item.id)}
                   className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-medium transition-colors cursor-pointer ${
                     active
-                      ? "bg-[#0F766E]/10 text-[#0F766E] font-bold"
+                      ? "bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-bold"
                       : "text-[#6B7280] hover:bg-[#F4F5F7] hover:text-[#111827]"
                   }`}
                 >
@@ -176,10 +260,10 @@ export function SchoolCrmApp() {
       {mobileMenuOpen && !isStudentMode && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
           <div
-            className="fixed inset-0 bg-black/35"
+            className="fixed inset-0 bg-black/45"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative w-64 max-w-full bg-white text-[#111827] flex flex-col z-10 border-l border-[#E8EAEF]">
+          <aside className="relative w-64 max-w-full bg-white flex flex-col z-10 border-l border-[#E8EAEF]">
             <div className="h-16 px-5 flex items-center justify-between border-b border-[#E8EAEF]">
               <span className="text-base font-extrabold">مدرسه‌یار</span>
               <button
@@ -190,7 +274,7 @@ export function SchoolCrmApp() {
               </button>
             </div>
             <nav className="flex-1 p-4 space-y-1.5">
-              {NAV_ITEMS.map((item) => {
+              {allowedNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -228,7 +312,7 @@ export function SchoolCrmApp() {
             {!isStudentMode && (
               <button
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2.5 rounded-xl bg-white border border-[#E8EAEF] text-[#111827]"
+                className="lg:hidden p-2.5 rounded-xl bg-white border border-[#E8EAEF]"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -239,7 +323,7 @@ export function SchoolCrmApp() {
               </div>
             )}
             <div>
-              <h1 className="text-lg font-extrabold text-[#111827]">
+              <h1 className="text-lg font-extrabold">
                 {isStudentMode ? "مدرسه‌یار — پنل دانش‌آموز" : activeNav?.label}
               </h1>
               {todayPersian && (
@@ -248,27 +332,33 @@ export function SchoolCrmApp() {
             </div>
           </div>
 
-          {/* Single Clean Mode Switcher */}
-          <div className="flex items-center p-1 rounded-2xl bg-white border border-[#E8EAEF] text-xs">
+          <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E8EAEF] text-xs">
+              <span className="font-bold">{currentUser.name}</span>
+              <span className="px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-semibold">
+                {ROLE_LABELS[currentUser.role]}
+              </span>
+            </div>
+
             <button
-              onClick={() => handleModeSwitch("admin")}
-              className={`px-4 py-2 rounded-xl font-bold transition-colors cursor-pointer ${
-                !isStudentMode
-                  ? "bg-[#111827] text-white"
-                  : "text-[#6B7280] hover:text-[#111827]"
-              }`}
+              onClick={toggleDarkMode}
+              className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] cursor-pointer"
+              title={darkMode ? "حالت روز" : "حالت شب"}
             >
-              پنل مدیریت
+              {darkMode ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
             </button>
+
             <button
-              onClick={() => handleModeSwitch("student")}
-              className={`px-4 py-2 rounded-xl font-bold transition-colors cursor-pointer ${
-                isStudentMode
-                  ? "bg-[#0F766E] text-white"
-                  : "text-[#6B7280] hover:text-[#111827]"
-              }`}
+              onClick={handleLogout}
+              className="px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-rose-300 text-rose-600 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              title="خروج از حساب"
             >
-              پنل دانش‌آموز
+              <LogOut className="w-4 h-4" />
+              <span className="hidden sm:inline">خروج</span>
             </button>
           </div>
         </header>
@@ -299,8 +389,8 @@ export function SchoolCrmApp() {
 
               {activeTab === "online-class" && (
                 <OnlineClassPanel
-                  participantName="دکتر سهراب مرادی (مدیر)"
-                  externalUserId="admin-1"
+                  participantName={`${currentUser.name} (${ROLE_LABELS[currentUser.role]})`}
+                  externalUserId={currentUser.role}
                   onRoomsUpdated={setHamyarRooms}
                 />
               )}
@@ -322,27 +412,29 @@ export function SchoolCrmApp() {
                       className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                         managementSubTab === "attendance"
                           ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
+                          : "text-[#6B7280]"
                       }`}
                     >
                       حضور و غیاب
                     </button>
-                    <button
-                      onClick={() => setManagementSubTab("people")}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                        managementSubTab === "people"
-                          ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
-                      }`}
-                    >
-                      کلاس‌ها، کادر و دانش‌آموزان
-                    </button>
+                    {currentUser.role !== "teacher" && (
+                      <button
+                        onClick={() => setManagementSubTab("people")}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                          managementSubTab === "people"
+                            ? "bg-[#0F766E] text-white"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        کلاس‌ها، کادر و دانش‌آموزان
+                      </button>
+                    )}
                     <button
                       onClick={() => setManagementSubTab("schedule")}
                       className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                         managementSubTab === "schedule"
                           ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
+                          : "text-[#6B7280]"
                       }`}
                     >
                       برنامه هفتگی
@@ -358,27 +450,28 @@ export function SchoolCrmApp() {
                       }
                     />
                   )}
-                  {managementSubTab === "people" && (
-                    <PeopleAndClassesPanel
-                      classes={SCHOOL_CLASSES}
-                      staff={staff}
-                      students={students}
-                      onAddStaff={(member) => {
-                        setStaff((prev) => [member, ...prev]);
-                        addAuditLog(
-                          "افزودن عضو جدید کادر",
-                          `${member.name} اضافه شد.`
-                        );
-                      }}
-                      onAddStudent={(student) => {
-                        setStudents((prev) => [student, ...prev]);
-                        addAuditLog(
-                          "ثبت‌نام دانش‌آموز جدید",
-                          `${student.name} ثبت شد.`
-                        );
-                      }}
-                    />
-                  )}
+                  {managementSubTab === "people" &&
+                    currentUser.role !== "teacher" && (
+                      <PeopleAndClassesPanel
+                        classes={SCHOOL_CLASSES}
+                        staff={staff}
+                        students={students}
+                        onAddStaff={(member) => {
+                          setStaff((prev) => [member, ...prev]);
+                          addAuditLog(
+                            "افزودن عضو جدید کادر",
+                            `${member.name} اضافه شد.`
+                          );
+                        }}
+                        onAddStudent={(student) => {
+                          setStudents((prev) => [student, ...prev]);
+                          addAuditLog(
+                            "ثبت‌نام دانش‌آموز جدید",
+                            `${student.name} ثبت شد.`
+                          );
+                        }}
+                      />
+                    )}
                   {managementSubTab === "schedule" && (
                     <SchedulePanel
                       slots={SCHEDULE_SLOTS}
@@ -389,70 +482,84 @@ export function SchoolCrmApp() {
                 </div>
               )}
 
-              {activeTab === "reports" && (
-                <div className="space-y-6">
-                  <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 no-print">
-                    <button
-                      onClick={() => setReportsSubTab("report-cards")}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                        reportsSubTab === "report-cards"
-                          ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
-                      }`}
-                    >
-                      کارنامه و رتبه‌بندی
-                    </button>
-                    <button
-                      onClick={() => setReportsSubTab("extras")}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                        reportsSubTab === "extras"
-                          ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
-                      }`}
-                    >
-                      تکالیف و شهریه
-                    </button>
-                    <button
-                      onClick={() => setReportsSubTab("security")}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                        reportsSubTab === "security"
-                          ? "bg-[#0F766E] text-white"
-                          : "text-[#6B7280] hover:text-[#111827]"
-                      }`}
-                    >
-                      امنیت و دسترسی‌ها
-                    </button>
-                  </div>
+              {activeTab === "monitoring" &&
+                (currentUser.role === "admin" ||
+                  currentUser.role === "deputy") && (
+                  <MonitoringPanel
+                    hamyarRooms={hamyarRooms}
+                    auditLogs={auditLogs}
+                    onAuditLog={(action, details, severity) =>
+                      addAuditLog(action, details, severity)
+                    }
+                  />
+                )}
 
-                  {reportsSubTab === "report-cards" && (
-                    <ReportCardPanel students={students} />
-                  )}
-                  {reportsSubTab === "extras" && (
-                    <ExtrasAndSecurityPanel
-                      mode="extras"
-                      assignments={ASSIGNMENTS}
-                      students={students}
-                      auditLogs={auditLogs}
-                      currentRole={currentRole}
-                      onAuditLog={(action, details, severity) =>
-                        addAuditLog(action, details, severity)
-                      }
-                    />
-                  )}
-                  {reportsSubTab === "security" && (
-                    <ExtrasAndSecurityPanel
-                      mode="security"
-                      assignments={ASSIGNMENTS}
-                      students={students}
-                      auditLogs={auditLogs}
-                      currentRole={currentRole}
-                      onAuditLog={(action, details, severity) =>
-                        addAuditLog(action, details, severity)
-                      }
-                    />
-                  )}
-                </div>
-              )}
+              {activeTab === "reports" &&
+                (currentUser.role === "admin" ||
+                  currentUser.role === "deputy") && (
+                  <div className="space-y-6">
+                    <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 no-print">
+                      <button
+                        onClick={() => setReportsSubTab("report-cards")}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                          reportsSubTab === "report-cards"
+                            ? "bg-[#0F766E] text-white"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        کارنامه و رتبه‌بندی
+                      </button>
+                      <button
+                        onClick={() => setReportsSubTab("extras")}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                          reportsSubTab === "extras"
+                            ? "bg-[#0F766E] text-white"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        تکالیف و شهریه
+                      </button>
+                      <button
+                        onClick={() => setReportsSubTab("security")}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                          reportsSubTab === "security"
+                            ? "bg-[#0F766E] text-white"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        امنیت و دسترسی‌ها
+                      </button>
+                    </div>
+
+                    {reportsSubTab === "report-cards" && (
+                      <ReportCardPanel students={students} />
+                    )}
+                    {reportsSubTab === "extras" && (
+                      <ExtrasAndSecurityPanel
+                        mode="extras"
+                        assignments={ASSIGNMENTS}
+                        students={students}
+                        auditLogs={auditLogs}
+                        currentRole={currentUser.role}
+                        onAuditLog={(action, details, severity) =>
+                          addAuditLog(action, details, severity)
+                        }
+                      />
+                    )}
+                    {reportsSubTab === "security" && (
+                      <ExtrasAndSecurityPanel
+                        mode="security"
+                        assignments={ASSIGNMENTS}
+                        students={students}
+                        auditLogs={auditLogs}
+                        currentRole={currentUser.role}
+                        onAuditLog={(action, details, severity) =>
+                          addAuditLog(action, details, severity)
+                        }
+                      />
+                    )}
+                  </div>
+                )}
             </>
           )}
         </main>
