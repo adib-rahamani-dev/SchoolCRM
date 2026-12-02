@@ -38,6 +38,12 @@ interface HamyarMember {
   status: "active" | "suspended";
 }
 
+interface HamyarUsage {
+  plan?: { title?: string; memberLimit?: number; roomLimit?: number };
+  usage?: { members?: number; rooms?: number };
+  remaining?: { members?: number; rooms?: number };
+}
+
 interface OnlineClassPanelProps {
   isStudentMode?: boolean;
   participantName?: string;
@@ -54,6 +60,7 @@ export function OnlineClassPanel({
   const [subTab, setSubTab] = useState<"rooms" | "members">("rooms");
   const [rooms, setRooms] = useState<HamyarRoom[]>([]);
   const [members, setMembers] = useState<HamyarMember[]>([]);
+  const [usage, setUsage] = useState<HamyarUsage | null>(null);
   const [status, setStatus] = useState<"loading" | "connected" | "error">(
     "loading"
   );
@@ -113,6 +120,7 @@ export function OnlineClassPanel({
       }
 
       syncRooms(roomsData.items || []);
+      if (roomsData.usage) setUsage(roomsData.usage);
 
       if (membersRes) {
         const membersData = await membersRes.json();
@@ -148,6 +156,7 @@ export function OnlineClassPanel({
           return;
         }
         syncRooms(roomsResult.d.items || []);
+        if (roomsResult.d.usage) setUsage(roomsResult.d.usage);
         if (membersResult && membersResult.ok && membersResult.d.ok) {
           setMembers(membersResult.d.items || []);
         }
@@ -400,7 +409,7 @@ export function OnlineClassPanel({
               {status === "loading"
                 ? "در حال همگام‌سازی با سرور همیار..."
                 : status === "connected"
-                ? `متصل به سرویس همیار • ${rooms.length} کلاس و ${members.length} عضو`
+                ? `متصل به پلن ${usage?.plan?.title || "مدرسه"} • ${rooms.length} از ${usage?.plan?.roomLimit ?? 20} کلاس • ${members.length} از ${usage?.plan?.memberLimit ?? 300} عضو`
                 : errorMsg}
             </p>
           </div>
