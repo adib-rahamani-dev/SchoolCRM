@@ -33,6 +33,7 @@ function applySecurityHeaders(response: NextResponse): NextResponse {
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    "frame-src 'self' https://class.redt.pro",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
