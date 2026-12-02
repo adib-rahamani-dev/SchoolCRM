@@ -1,0 +1,128 @@
+import type { UserRole } from "@/lib/security";
+
+export type AttendanceStatus =
+  | "present"
+  | "absent_unexcused"
+  | "absent_excused"
+  | "late";
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: UserRole;
+  roleTitle: string;
+  department: string;
+  phone: string;
+  nationalId: string;
+  status: "active" | "on_leave";
+  assignedClasses: string[];
+  twoFactorEnabled: boolean;
+}
+
+export interface SchoolClass {
+  id: string;
+  code: string;
+  title: string;
+  grade: string;
+  field: string;
+  homeroomTeacher: string;
+  studentCount: number;
+  capacity: number;
+  roomNumber: string;
+  avgGpa: number;
+  attendanceRate: number;
+}
+
+export interface Student {
+  id: string;
+  studentCode: string;
+  name: string;
+  nationalId: string;
+  classId: string;
+  className: string;
+  grade: string;
+  parentPhone: string;
+  gpa: number;
+  attendanceRate: number;
+  disciplineScore: number;
+  tuitionStatus: "paid" | "partial" | "overdue";
+  tuitionPaidPercent: number;
+}
+
+export interface ScheduleSlot {
+  id: string;
+  day: "شنبه" | "یکشنبه" | "دوشنبه" | "سه‌شنبه" | "چهارشنبه" | "پنج‌شنبه";
+  period: 1 | 2 | 3 | 4;
+  timeRange: string;
+  classId: string;
+  className: string;
+  subject: string;
+  teacherName: string;
+  isOnline: boolean;
+  roomOrLink: string;
+}
+
+export interface OnlineSession {
+  id: string;
+  title: string;
+  subject: string;
+  classId: string;
+  className: string;
+  teacherName: string;
+  status: "live" | "scheduled" | "recorded";
+  startTime: string;
+  durationMinutes: number;
+  attendeesCount: number;
+  totalStudents: number;
+  meetingCode: string;
+  isEncrypted: boolean;
+  recordingAvailable: boolean;
+}
+
+export interface ExamQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  points: number;
+}
+
+export interface OnlineExam {
+  id: string;
+  title: string;
+  subject: string;
+  classId: string;
+  className: string;
+  teacherName: string;
+  date: string;
+  durationMinutes: number;
+  totalPoints: number;
+  status: "active" | "upcoming" | "completed";
+  antiCheatStrict: boolean;
+  randomizeQuestions: boolean;
+  participantsCount: number;
+  averageScore?: number;
+  questions: ExamQuestion[];
+}
+
+export interface SubjectGrade {
+  subject: string;
+  teacher: string;
+  coefficient: number;
+  midterm: number;
+  finalExam: number;
+  continuous: number;
+  total: number;
+  classAvg: number;
+}
+
+export interface AssignmentItem {
+  id: string;
+  title: string;
+  subject: string;
+  className: string;
+  dueDate: string;
+  submittedCount: number;
+  totalCount: number;
+  status: "open" | "grading" | "closed";
+}
