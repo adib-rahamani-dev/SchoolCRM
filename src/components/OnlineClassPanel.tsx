@@ -8,10 +8,8 @@ import {
   Lock,
   Unlock,
   Radio,
-  LogOut,
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
   Users,
   Presentation,
   Power,
@@ -20,6 +18,7 @@ import {
   Copy,
   Check,
 } from "lucide-react";
+import { CustomClassroomFrame } from "@/components/CustomClassroomFrame";
 
 export interface HamyarRoom {
   id: string;
@@ -81,7 +80,7 @@ export function OnlineClassPanel({
 
   // Active Embed Iframe
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
-  const [activeRoomTitle, setActiveRoomTitle] = useState("");
+  const [activeRoom, setActiveRoom] = useState<HamyarRoom | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
 
   // Classroom Link Control State
@@ -246,7 +245,7 @@ export function OnlineClassPanel({
       const url = data.embed?.embedUrl || data.embed?.url;
       if (res.ok && url) {
         setEmbedUrl(url);
-        setActiveRoomTitle(room.title);
+        setActiveRoom(room);
       } else {
         setErrorMsg(data.error || "دریافت لینک ورود به کلاس ناموفق بود.");
       }
@@ -340,50 +339,30 @@ export function OnlineClassPanel({
     }
   };
 
-  // Live Hamyar Classroom Iframe Stage
-  if (embedUrl) {
+  // Custom Branded Classroom UI wrapping Hamyar SFU Iframe
+  if (embedUrl && activeRoom) {
     return (
-      <div className="space-y-4">
-        <div className="card-clean p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-rose-600 text-xs font-bold">
-              <Radio className="w-3.5 h-3.5 animate-pulse" />
-              کلاس زنده همیار
-            </span>
-            <h2 className="text-sm font-bold text-[#111827]">
-              {activeRoomTitle}
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <a
-              href={embedUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3.5 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              باز کردن در تب جدید
-            </a>
-            <button
-              onClick={() => setEmbedUrl(null)}
-              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              خروج از کلاس
-            </button>
-          </div>
-        </div>
-
-        <div className="card-clean overflow-hidden aspect-video bg-[#111827]">
-          <iframe
-            src={embedUrl}
-            title={activeRoomTitle}
-            className="w-full h-full border-0"
-            allow="camera; microphone; display-capture; fullscreen"
-          />
-        </div>
-      </div>
+      <CustomClassroomFrame
+        room={activeRoom}
+        embedUrl={embedUrl}
+        participantName={participantName}
+        isStudentMode={isStudentMode}
+        onExit={() => {
+          setEmbedUrl(null);
+          setActiveRoom(null);
+        }}
+        onRefreshEmbed={() =>
+          handleJoinRoom(activeRoom, isStudentMode ? "attendee" : "host")
+        }
+        onToggleLock={() =>
+          handlePatchRoom(activeRoom.id, { locked: !activeRoom.locked })
+        }
+        onToggleBoard={() =>
+          handlePatchRoom(activeRoom.id, {
+            boardVisible: !(activeRoom.boardVisible ?? true),
+          })
+        }
+      />
     );
   }
 
