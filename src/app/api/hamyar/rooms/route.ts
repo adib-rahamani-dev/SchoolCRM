@@ -17,10 +17,7 @@ const patchRoomSchema = z.object({
 });
 
 export async function GET() {
-  const [roomsRes, usageRes] = await Promise.all([
-    hamyarFetch<unknown>("/rooms"),
-    hamyarFetch<unknown>("/usage"),
-  ]);
+  const roomsRes = await hamyarFetch<{ items?: unknown[] }>("/rooms");
 
   if (!roomsRes.ok) {
     return NextResponse.json(
@@ -31,8 +28,7 @@ export async function GET() {
 
   return NextResponse.json({
     ok: true,
-    rooms: roomsRes.data,
-    usage: usageRes.ok ? usageRes.data : null,
+    items: roomsRes.data?.items || [],
   });
 }
 

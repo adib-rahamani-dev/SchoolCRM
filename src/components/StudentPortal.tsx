@@ -9,18 +9,13 @@ import {
   Calendar,
   Award,
 } from "lucide-react";
-import type {
-  OnlineExam,
-  OnlineSession,
-  ScheduleSlot,
-  Student,
-} from "@/types/crm";
-import { OnlineClassPanel } from "@/components/OnlineClassPanel";
+import type { OnlineExam, ScheduleSlot, Student } from "@/types/crm";
+import { OnlineClassPanel, type HamyarRoom } from "@/components/OnlineClassPanel";
 import { OnlineExamPanel } from "@/components/OnlineExamPanel";
 
 interface StudentPortalProps {
   student: Student;
-  onlineSessions: OnlineSession[];
+  hamyarRooms: HamyarRoom[];
   exams: OnlineExam[];
   scheduleSlots: ScheduleSlot[];
   onAuditLog: (
@@ -32,17 +27,15 @@ interface StudentPortalProps {
 
 export function StudentPortal({
   student,
-  onlineSessions,
+  hamyarRooms,
   exams,
   scheduleSlots,
   onAuditLog,
 }: StudentPortalProps) {
   const [view, setView] = useState<"home" | "online-class" | "exams">("home");
 
-  const liveSession =
-    onlineSessions.find(
-      (s) => s.classId === student.classId && s.status === "live"
-    ) || onlineSessions.find((s) => s.status === "live");
+  const liveRoom =
+    hamyarRooms.find((r) => r.state === "open") || hamyarRooms[0] || null;
 
   const activeExam =
     exams.find((e) => e.classId === student.classId && e.status === "active") ||
@@ -60,7 +53,11 @@ export function StudentPortal({
           <ArrowRight className="w-4 h-4" />
           بازگشت
         </button>
-        <OnlineClassPanel sessions={onlineSessions} students={[student]} />
+        <OnlineClassPanel
+          isStudentMode
+          participantName={student.name}
+          externalUserId={student.id}
+        />
       </div>
     );
   }
@@ -122,7 +119,7 @@ export function StudentPortal({
               <h3 className="text-lg font-extrabold text-[#111827]">
                 ورود به کلاس آنلاین
               </h3>
-              {liveSession && (
+              {liveRoom?.state === "open" && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-600 text-xs font-semibold">
                   <Radio className="w-3 h-3 animate-pulse" />
                   زنده
@@ -130,9 +127,9 @@ export function StudentPortal({
               )}
             </div>
             <p className="text-sm text-[#6B7280] leading-relaxed">
-              {liveSession
-                ? `${liveSession.subject} — ${liveSession.teacherName}`
-                : "در حال حاضر کلاس آنلاینی فعال نیست."}
+              {liveRoom
+                ? liveRoom.title
+                : "هنوز کلاس آنلاینی توسط مدیر ایجاد نشده است."}
             </p>
           </div>
 
@@ -140,7 +137,7 @@ export function StudentPortal({
             onClick={() => setView("online-class")}
             className="w-full py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-sm font-bold transition-colors cursor-pointer"
           >
-            ورود به کلاس
+            مشاهده و ورود به کلاس
           </button>
         </div>
 

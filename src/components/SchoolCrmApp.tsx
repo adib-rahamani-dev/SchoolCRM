@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   Home,
   Video,
@@ -15,7 +15,6 @@ import {
   ASSIGNMENTS,
   INITIAL_AUDIT_LOGS,
   ONLINE_EXAMS,
-  ONLINE_SESSIONS,
   SCHEDULE_SLOTS,
   SCHOOL_CLASSES,
   STAFF_MEMBERS,
@@ -27,7 +26,7 @@ import { OverviewPanel } from "@/components/OverviewPanel";
 import { PeopleAndClassesPanel } from "@/components/PeopleAndClassesPanel";
 import { SchedulePanel } from "@/components/SchedulePanel";
 import { AttendancePanel } from "@/components/AttendancePanel";
-import { OnlineClassPanel } from "@/components/OnlineClassPanel";
+import { OnlineClassPanel, type HamyarRoom } from "@/components/OnlineClassPanel";
 import { OnlineExamPanel } from "@/components/OnlineExamPanel";
 import { ReportCardPanel } from "@/components/ReportCardPanel";
 import { ExtrasAndSecurityPanel } from "@/components/ExtrasAndSecurityPanel";
@@ -58,6 +57,22 @@ export function SchoolCrmApp() {
   const [staff, setStaff] = useState<StaffMember[]>(STAFF_MEMBERS);
   const [students, setStudents] = useState<Student[]>(STUDENTS);
   const [auditLogs, setAuditLogs] = useState<AuditEvent[]>(INITIAL_AUDIT_LOGS);
+  const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/hamyar/rooms")
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d.ok) {
+          setHamyarRooms(d.items || []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const todayPersian = useSyncExternalStore(
     subscribeNoop,
@@ -263,7 +278,7 @@ export function SchoolCrmApp() {
           {isStudentMode ? (
             <StudentPortal
               student={students[0]}
-              onlineSessions={ONLINE_SESSIONS}
+              hamyarRooms={hamyarRooms}
               exams={ONLINE_EXAMS}
               scheduleSlots={SCHEDULE_SLOTS}
               onAuditLog={(action, details, severity) =>
@@ -276,7 +291,7 @@ export function SchoolCrmApp() {
                 <OverviewPanel
                   classes={SCHOOL_CLASSES}
                   students={students}
-                  onlineSessions={ONLINE_SESSIONS}
+                  hamyarRooms={hamyarRooms}
                   exams={ONLINE_EXAMS}
                   onNavigate={setActiveTab}
                 />
@@ -284,8 +299,9 @@ export function SchoolCrmApp() {
 
               {activeTab === "online-class" && (
                 <OnlineClassPanel
-                  sessions={ONLINE_SESSIONS}
-                  students={students}
+                  participantName="دکتر سهراب مرادی (مدیر)"
+                  externalUserId="admin-1"
+                  onRoomsUpdated={setHamyarRooms}
                 />
               )}
 
