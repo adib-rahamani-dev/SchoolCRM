@@ -18,6 +18,26 @@ const announcementSchema = z.object({
   author: z.string().min(2).max(80),
 });
 
+const subjectSchema = z.object({
+  type: z.literal("subject"),
+  title: z.string().min(2).max(100),
+  code: z.string().min(2).max(30),
+  coefficient: z.number().int().min(1).max(10),
+  grade: z.string().min(2).max(40),
+  teacherName: z.string().min(2).max(100),
+});
+
+const scoreSchema = z.object({
+  type: z.literal("score"),
+  studentId: z.string().min(1).max(60),
+  subjectId: z.string().min(1).max(60),
+  subjectTitle: z.string().min(1).max(100),
+  coefficient: z.number().int().min(1).max(10),
+  midterm: z.number().min(0).max(20),
+  finalExam: z.number().min(0).max(20),
+  continuous: z.number().min(0).max(20),
+});
+
 export async function GET() {
   const db = await readSchoolDb();
   return NextResponse.json({
@@ -25,6 +45,8 @@ export async function GET() {
     examResults: db.examResults,
     parentAlerts: db.parentAlerts,
     announcements: db.announcements,
+    subjects: db.subjects,
+    studentScores: db.studentScores,
   });
 }
 
@@ -40,7 +62,6 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-
       const db = await readSchoolDb();
       const announcement = {
         id: `ann-${Date.now()}`,
@@ -53,6 +74,68 @@ export async function POST(request: Request) {
       db.announcements = [announcement, ...db.announcements].slice(0, 100);
       await writeSchoolDb(db);
       return NextResponse.json({ ok: true, announcement });
+    }
+
+    if (body?.type === "subject") {
+      const parsed = subjectSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { ok: false, error: "اطلاعات درس نامعتبر است." },
+          { status: 400 }
+        );
+      }
+      const db = await readSchoolDb();
+      const subject = {
+        id: `sub-${Date.now()}`,
+        title: parsed.data.title,
+        code: parsed.data.code.toUpperCase(),
+        coefficient: parsed.data.coefficient,
+        grade: parsed.data.grade,
+        teacherName: parsed.data.teacherName,
+      };
+      db.subjects = [subject, ...db.subjects];
+      await writeSchoolDb(db);
+      return NextResponse.json({ ok: true, subject });
+    }
+
+    if (body?.type === "score") {
+      const parsed = scoreSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { ok: false, error: "نمره واردشده نامعتبر است (بین ۰ تا ۲۰)." },
+          { status: 400 }
+        );
+      }
+      const db = await readSchoolDb();
+      const total = Number(
+        (
+          parsed.data.midterm * 0.25 +
+          parsed.data.finalExam * 0.55 +
+          parsed.data.continuous * 0.2
+        ).toFixed(2)
+      );
+      const newScore = {
+        studentId: parsed.data.studentId,
+        subjectId: parsed.data.subjectId,
+        subjectTitle: parsed.data.subjectTitle,
+        coefficient: parsed.data.coefficient,
+        midterm: parsed.data.midterm,
+        finalExam: parsed.data.finalExam,
+        continuous: parsed.data.continuous,
+        total,
+      };
+      const idx = db.studentScores.findIndex(
+        (s) =>
+          s.studentId === newScore.studentId &&
+          s.subjectId === newScore.subjectId
+      );
+      if (idx >= 0) {
+        db.studentScores[idx] = newScore;
+      } else {
+        db.studentScores.push(newScore);
+      }
+      await writeSchoolDb(db);
+      return NextResponse.json({ ok: true, score: newScore });
     }
 
     const parsed = alertSchema.safeParse(body);

@@ -33,6 +33,7 @@ import { AttendancePanel } from "@/components/AttendancePanel";
 import { OnlineClassPanel, type HamyarRoom } from "@/components/OnlineClassPanel";
 import { OnlineExamPanel } from "@/components/OnlineExamPanel";
 import { ReportCardPanel } from "@/components/ReportCardPanel";
+import { SubjectsPanel } from "@/components/SubjectsPanel";
 import { ExtrasAndSecurityPanel } from "@/components/ExtrasAndSecurityPanel";
 import { StudentPortal } from "@/components/StudentPortal";
 import { LoginScreen } from "@/components/LoginScreen";
@@ -70,7 +71,7 @@ export function SchoolCrmApp() {
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
   const [managementSubTab, setManagementSubTab] = useState<
-    "attendance" | "people" | "schedule"
+    "attendance" | "people" | "subjects" | "schedule"
   >("attendance");
   const [reportsSubTab, setReportsSubTab] = useState<
     "report-cards" | "extras" | "security"
@@ -435,6 +436,18 @@ export function SchoolCrmApp() {
                         کلاس‌ها، کادر و دانش‌آموزان
                       </button>
                     )}
+                    {currentUser.role !== "teacher" && (
+                      <button
+                        onClick={() => setManagementSubTab("subjects")}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                          managementSubTab === "subjects"
+                            ? "bg-[#0F766E] text-white"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        تعریف درس‌ها
+                      </button>
+                    )}
                     <button
                       onClick={() => setManagementSubTab("schedule")}
                       className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
@@ -484,6 +497,10 @@ export function SchoolCrmApp() {
                           );
                         }}
                       />
+                    )}
+                  {managementSubTab === "subjects" &&
+                    currentUser.role !== "teacher" && (
+                      <SubjectsPanel staff={staff} />
                     )}
                   {managementSubTab === "schedule" && (
                     <SchedulePanel

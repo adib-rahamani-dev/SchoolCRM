@@ -11,9 +11,15 @@ import {
   Clock,
   Megaphone,
   Home,
+  Printer,
 } from "lucide-react";
 import type { OnlineExam, ScheduleSlot, Student } from "@/types/crm";
-import type { AnnouncementRecord, StoredExamResult } from "@/lib/db";
+import type {
+  AnnouncementRecord,
+  StoredExamResult,
+  StudentSubjectScore,
+  SubjectDefinition,
+} from "@/lib/db";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import { OnlineClassPanel, type HamyarRoom } from "@/components/OnlineClassPanel";
 import { OnlineExamPanel } from "@/components/OnlineExamPanel";
@@ -43,6 +49,8 @@ export function StudentPortal({
   const [myExamResults, setMyExamResults] = useState<StoredExamResult[]>([]);
   const [myAttendance, setMyAttendance] = useState<LiveAttendanceRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [subjects, setSubjects] = useState<SubjectDefinition[]>([]);
+  const [myScores, setMyScores] = useState<StudentSubjectScore[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -56,6 +64,12 @@ export function StudentPortal({
           setMyExamResults(
             (storeData.examResults || []).filter(
               (r: StoredExamResult) => r.studentId === student.id
+            )
+          );
+          setSubjects(storeData.subjects || []);
+          setMyScores(
+            (storeData.studentScores || []).filter(
+              (s: StudentSubjectScore) => s.studentId === student.id
             )
           );
           setAnnouncements(
@@ -325,6 +339,57 @@ export function StudentPortal({
                 </div>
               </div>
               <BarChart3 className="w-7 h-7 text-blue-600" />
+            </div>
+          </div>
+
+          {/* Official Subject Report Card */}
+          <div className="card-clean overflow-hidden print-only-card">
+            <div className="px-6 py-4 border-b border-[#E8EAEF] flex items-center justify-between">
+              <h3 className="text-sm font-bold inline-flex items-center gap-2">
+                <Award className="w-4 h-4 text-[#0F766E]" />
+                کارنامه دروس من
+              </h3>
+              <button
+                onClick={() => window.print()}
+                className="px-3 py-1.5 rounded-xl bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer no-print"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                چاپ کارنامه
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">درس</th>
+                    <th className="py-3 px-4 font-semibold">ضریب</th>
+                    <th className="py-3 px-4 font-semibold">میان‌ترم</th>
+                    <th className="py-3 px-4 font-semibold">پایانی</th>
+                    <th className="py-3 px-4 font-semibold">نمره کل</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E8EAEF] tabular-nums">
+                  {subjects.map((sub) => {
+                    const saved = myScores.find((s) => s.subjectId === sub.id);
+                    const total = saved ? saved.total : student.gpa;
+                    return (
+                      <tr key={sub.id}>
+                        <td className="py-3 px-4 font-bold">{sub.title}</td>
+                        <td className="py-3 px-4">{sub.coefficient}</td>
+                        <td className="py-3 px-4">
+                          {saved ? saved.midterm : student.gpa}
+                        </td>
+                        <td className="py-3 px-4">
+                          {saved ? saved.finalExam : student.gpa}
+                        </td>
+                        <td className="py-3 px-4 font-extrabold text-[#0F766E]">
+                          {total}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
 

@@ -567,6 +567,44 @@ export function OnlineExamPanel({
           </div>
         ) : (
           <div className="space-y-4">
+            {/* Exam Progress Strip */}
+            <div className="card-clean p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-bold">پیشرفت پاسخ‌دهی:</span>
+                <span className="font-extrabold text-[#0F766E] tabular-nums">
+                  {
+                    orderedQuestions.filter(
+                      (q) =>
+                        mcqAnswers[q.id] !== undefined ||
+                        (essayAnswers[q.id] || "").trim().length > 0 ||
+                        Boolean(uploadedFiles[q.id])
+                    ).length
+                  }{" "}
+                  از {orderedQuestions.length} سوال
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {orderedQuestions.map((q, i) => {
+                  const answered =
+                    mcqAnswers[q.id] !== undefined ||
+                    (essayAnswers[q.id] || "").trim().length > 0 ||
+                    Boolean(uploadedFiles[q.id]);
+                  return (
+                    <span
+                      key={q.id}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold tabular-nums ${
+                        answered
+                          ? "bg-[#0F766E] text-white"
+                          : "bg-[#F4F5F7] text-[#6B7280]"
+                      }`}
+                    >
+                      {i + 1}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+
             {orderedQuestions.map((q, idx) => {
               const qType = q.type || "mcq";
               return (

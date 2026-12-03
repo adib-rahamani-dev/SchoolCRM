@@ -1,27 +1,45 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Award, Printer, Trophy, X, FileCheck2 } from "lucide-react";
-import { SAMPLE_SUBJECT_GRADES } from "@/data/mockData";
+import { Award, Printer, Trophy, X, FileCheck2, Save, Search } from "lucide-react";
+import { SCHOOL_CLASSES } from "@/data/mockData";
 import type { Student } from "@/types/crm";
-import type { StoredExamResult } from "@/lib/db";
+import type {
+  StoredExamResult,
+  StudentSubjectScore,
+  SubjectDefinition,
+} from "@/lib/db";
 
 interface ReportCardPanelProps {
   students: Student[];
 }
 
 export function ReportCardPanel({ students }: ReportCardPanelProps) {
-  const [gradeFilter, setGradeFilter] = useState<string>("all");
+  const [classFilter, setClassFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [examResults, setExamResults] = useState<StoredExamResult[]>([]);
+  const [subjects, setSubjects] = useState<SubjectDefinition[]>([]);
+  const [studentScores, setStudentScores] = useState<StudentSubjectScore[]>([]);
+
+  // Inline Score Editor inside Report Card
+  const [editSubjectId, setEditSubjectId] = useState("");
+  const [midterm, setMidterm] = useState("19");
+  const [finalExam, setFinalExam] = useState("19.5");
+  const [continuous, setContinuous] = useState("20");
+  const [savingScore, setSavingScore] = useState(false);
 
   useEffect(() => {
     let active = true;
     fetch("/api/crm/store")
       .then((r) => r.json())
       .then((d) => {
-        if (active && d.ok) {
-          setExamResults(d.examResults || []);
+        if (!active || !d.ok) return;
+        setExamResults(d.examResults || []);
+        setSubjects(d.subjects || []);
+        setStudentScores(d.studentScores || []);
+        if (d.subjects?.[0]?.id) {
+          setEditSubjectId(d.subjects[0].id);
         }
       })
       .catch(() => {});
@@ -31,105 +49,192 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
   }, []);
 
   const rankedStudents = useMemo(() => {
-    const filtered =
-      gradeFilter === "all"
-        ? [...students]
-        : students.filter((s) => s.grade === gradeFilter);
-    return filtered.sort((a, b) => b.gpa - a.gpa);
-  }, [students, gradeFilter]);
+    const filtered = students.filter((s) => {
+      const matchesClass =
+        classFilter === "all" || s.classCode === classFilter;
+      const matchesQuery =
+        !searchQuery.trim() ||
+        s.name.includes(searchQuery.trim()) ||
+        s.nationalId.includes(searchQuery.trim());
+      return matchesClass && matchesQuery;
+    });
+    return [...filtered].sort((a, b) => b.gpa - a.gpa);
+  }, [students, classFilter, searchQuery]);
 
-  const subjectRows = useMemo(() => {
+  const selectedRows = useMemo(() => {
     if (!selectedStudent) return [];
-    const custom = SAMPLE_SUBJECT_GRADES[selectedStudent.id];
-    if (custom) return custom;
-    const base = selectedStudent.gpa;
-    return [
-      { subject: "ریاضی / تخصصی ۱", teacher: "استاد مریم شریفی", coefficient: 4, midterm: +(base - 0.2).toFixed(2), finalExam: +Math.min(20, base + 0.1).toFixed(2), continuous: 19.5, total: +base.toFixed(2), classAvg: 17.6 },
-      { subject: "فیزیک / تخصصی ۲", teacher: "استاد علیرضا ناصری", coefficient: 3, midterm: +(base - 0.4).toFixed(2), finalExam: +base.toFixed(2), continuous: 19.25, total: +(base - 0.1).toFixed(2), classAvg: 17.1 },
-      { subject: "ادبیات فارسی", teacher: "استاد نرگس افشار", coefficient: 2, midterm: +Math.min(20, base + 0.3).toFixed(2), finalExam: +Math.min(20, base + 0.2).toFixed(2), continuous: 20, total: +Math.min(20, base + 0.25).toFixed(2), classAvg: 18.2 },
-      { subject: "انضباط و اخلاق", teacher: "معاونت پرورشی", coefficient: 1, midterm: selectedStudent.disciplineScore, finalExam: selectedStudent.disciplineScore, continuous: selectedStudent.disciplineScore, total: selectedStudent.disciplineScore, classAvg: 19.4 },
-    ];
-  }, [selectedStudent]);
+    const savedMap = new Map(
+      studentScores
+        .filter((s) => s.studentId === selectedStudent.id)
+        .map((s) => [s.subjectId, s])
+    );
+
+    return subjects.map((sub) => {
+      const saved = savedMap.get(sub.id);
+      if (saved) return saved;
+      return {
+        studentId: selectedStudent.id,
+        subjectId: sub.id,
+        subjectTitle: sub.title,
+        coefficient: sub.coefficient,
+        midterm: selectedStudent.gpa,
+        finalExam: selectedStudent.gpa,
+        continuous: 20,
+        total: Number(
+          (
+            selectedStudent.gpa * 0.8 +
+            20 * 0.2
+          ).toFixed(2)
+        ),
+      };
+    });
+  }, [selectedStudent, subjects, studentScores]);
+
+  const calculatedGpa = useMemo(() => {
+    if (selectedRows.length === 0) return selectedStudent?.gpa ?? 0;
+    const totalCoeff = selectedRows.reduce((s, r) => s + r.coefficient, 0);
+    const weighted = selectedRows.reduce(
+      (s, r) => s + r.total * r.coefficient,
+      0
+    );
+    return Number((weighted / Math.max(totalCoeff, 1)).toFixed(2));
+  }, [selectedRows, selectedStudent]);
+
+  const handleSaveScore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent || !editSubjectId) return;
+    const sub = subjects.find((s) => s.id === editSubjectId);
+    if (!sub) return;
+
+    setSavingScore(true);
+    try {
+      const res = await fetch("/api/crm/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "score",
+          studentId: selectedStudent.id,
+          subjectId: sub.id,
+          subjectTitle: sub.title,
+          coefficient: sub.coefficient,
+          midterm: Number(midterm),
+          finalExam: Number(finalExam),
+          continuous: Number(continuous),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setStudentScores((prev) => {
+          const idx = prev.findIndex(
+            (s) =>
+              s.studentId === data.score.studentId &&
+              s.subjectId === data.score.subjectId
+          );
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = data.score;
+            return copy;
+          }
+          return [...prev, data.score];
+        });
+      }
+    } finally {
+      setSavingScore(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
-      <div className="bg-white border border-[#E4E2DA] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+      <div className="card-clean p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
         <div>
-          <h2 className="text-base font-bold text-[#141B24]">
+          <h2 className="text-base font-bold">
             جدول رتبه‌بندی و صدور کارنامه رسمی
           </h2>
-          <p className="text-xs text-[#5A6577] mt-0.5">
-            محاسبه خودکار معدل کل، رتبه در کلاس و پایه، و خروجی چاپی رسمی (PDF)
+          <p className="text-xs text-[#6B7280] mt-0.5">
+            ثبت نمره دروس تعریف‌شده، محاسبه معدل با ضرایب و صدور کارنامه چاپی
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#6B7280] absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="جستجوی دانش‌آموز..."
+              className="pr-9 pl-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl"
+            />
+          </div>
+
           <select
-            value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value)}
-            className="px-3 py-2 text-xs bg-[#F6F5F1] border border-[#E4E2DA] rounded-lg"
+            value={classFilter}
+            onChange={(e) => setClassFilter(e.target.value)}
+            className="px-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
           >
-            <option value="all">همه پایه‌ها</option>
-            <option value="دهم">پایه دهم</option>
-            <option value="یازدهم">پایه یازدهم</option>
-            <option value="دوازدهم">پایه دوازدهم</option>
+            <option value="all">همه کلاس‌ها</option>
+            {SCHOOL_CLASSES.map((c) => (
+              <option key={c.id} value={c.code}>
+                کلاس {c.code}
+              </option>
+            ))}
           </select>
         </div>
       </div>
 
       {/* Ranking Table */}
-      <div className="bg-white border border-[#E4E2DA] rounded-xl overflow-x-auto no-print">
+      <div className="card-clean overflow-x-auto no-print">
         <table className="w-full text-right text-xs">
-          <thead className="bg-[#F9F8F5] border-b border-[#E4E2DA] text-[#5A6577]">
+          <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
             <tr>
               <th className="py-3.5 px-4 font-semibold">رتبه</th>
               <th className="py-3.5 px-4 font-semibold">نام دانش‌آموز</th>
-              <th className="py-3.5 px-4 font-semibold">کلاس و پایه</th>
+              <th className="py-3.5 px-4 font-semibold">کلاس</th>
               <th className="py-3.5 px-4 font-semibold">معدل کل</th>
               <th className="py-3.5 px-4 font-semibold">انضباط</th>
-              <th className="py-3.5 px-4 font-semibold">حضور</th>
               <th className="py-3.5 px-4 font-semibold">عملیات</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E4E2DA]">
-            {rankedStudents.map((student, index) => (
-              <tr key={student.id} className="hover:bg-[#F9F8F5]">
-                <td className="py-3.5 px-4 font-bold tabular-nums">
+          <tbody className="divide-y divide-[#E8EAEF]">
+            {rankedStudents.slice(0, 80).map((student, index) => (
+              <tr key={student.id} className="hover:bg-[#F8F9FB]">
+                <td className="py-3 px-4 font-bold tabular-nums">
                   <span
                     className={`inline-flex items-center justify-center w-7 h-7 rounded-lg ${
                       index === 0
-                        ? "bg-amber-100 text-amber-800"
+                        ? "bg-amber-500/20 text-amber-600"
                         : index === 1
-                        ? "bg-slate-200 text-slate-800"
+                        ? "bg-slate-500/20 text-slate-600"
                         : index === 2
-                        ? "bg-orange-100 text-orange-800"
-                        : "bg-[#F6F5F1] text-[#5A6577]"
+                        ? "bg-orange-500/20 text-orange-600"
+                        : "bg-[#F4F5F7] text-[#6B7280]"
                     }`}
                   >
                     {index < 3 ? <Trophy className="w-3.5 h-3.5" /> : index + 1}
                   </span>
                 </td>
-                <td className="py-3.5 px-4 font-semibold text-[#141B24]">
+                <td className="py-3 px-4 font-bold">
                   {student.name}
-                  <span className="block text-[11px] font-mono font-normal text-[#5A6577]">
-                    {student.studentCode}
+                  <span className="block text-[11px] font-mono font-normal text-[#6B7280]">
+                    {student.nationalId}
                   </span>
                 </td>
-                <td className="py-3.5 px-4 text-[#5A6577]">
-                  {student.className} ({student.grade})
+                <td className="py-3 px-4 text-[#6B7280]">
+                  {student.classCode} ({student.grade})
                 </td>
-                <td className="py-3.5 px-4 font-extrabold text-[#0F6E5C] text-sm tabular-nums">
+                <td className="py-3 px-4 font-extrabold text-[#0F766E] text-sm tabular-nums">
                   {student.gpa.toFixed(2)}
                 </td>
-                <td className="py-3.5 px-4 tabular-nums">{student.disciplineScore}</td>
-                <td className="py-3.5 px-4 tabular-nums">{student.attendanceRate}%</td>
-                <td className="py-3.5 px-4">
+                <td className="py-3 px-4 tabular-nums">
+                  {student.disciplineScore}
+                </td>
+                <td className="py-3 px-4">
                   <button
                     onClick={() => setSelectedStudent(student)}
-                    className="px-3 py-1.5 rounded-lg bg-[#141B24] hover:bg-[#232F3E] text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Award className="w-3.5 h-3.5" />
-                    صدور کارنامه
+                    ثبت نمره و کارنامه
                   </button>
                 </td>
               </tr>
@@ -138,100 +243,173 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
         </table>
       </div>
 
-      {/* Official Printable Report Card Modal */}
+      {/* Official Printable Report Card + Live Score Entry Modal */}
       {selectedStudent && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-[#E4E2DA] rounded-xl w-full max-w-3xl p-6 space-y-5 print-only-card">
-            <div className="flex items-center justify-between border-b-2 border-[#141B24] pb-4">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="card-clean w-full max-w-3xl p-6 space-y-5 print-only-card max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b-2 border-[#0F766E] pb-4">
               <div>
-                <h3 className="text-lg font-extrabold text-[#141B24]">
-                  کارنامه رسمی تحصیلی — نیم‌سال اول ۱۴۰۵-۱۴۰۶
+                <h3 className="text-lg font-extrabold">
+                  کارنامه رسمی تحصیلی — ۱۴۰۵-۱۴۰۶
                 </h3>
-                <p className="text-xs text-[#5A6577] mt-1">
-                  مجتمع آموزشی نمونه مدرسه‌یار • تاییدشده توسط سامانه کنترل کیفیت آموزش
+                <p className="text-xs text-[#6B7280] mt-1">
+                  مجتمع آموزشی مدرسه‌یار • صادرشده به‌صورت سیستمی
                 </p>
               </div>
               <div className="flex items-center gap-2 no-print">
                 <button
                   onClick={() => window.print()}
-                  className="px-3.5 py-2 rounded-lg bg-[#0F6E5C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
-                  چاپ / خروجی PDF
+                  چاپ / PDF
                 </button>
                 <button
                   onClick={() => setSelectedStudent(null)}
-                  className="p-2 rounded-lg border border-[#E4E2DA] text-[#5A6577] hover:text-[#141B24] cursor-pointer"
+                  className="p-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-lg bg-[#F6F5F1] border border-[#E4E2DA] text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] text-xs">
               <div>
-                <span className="text-[#5A6577] block">نام دانش‌آموز</span>
-                <span className="font-bold text-[#141B24]">{selectedStudent.name}</span>
+                <span className="text-[#6B7280] block">نام دانش‌آموز</span>
+                <span className="font-bold">{selectedStudent.name}</span>
               </div>
               <div>
-                <span className="text-[#5A6577] block">کد دانش‌آموزی</span>
-                <span className="font-mono font-bold text-[#141B24]">
-                  {selectedStudent.studentCode}
+                <span className="text-[#6B7280] block">کد ملی</span>
+                <span className="font-mono font-bold">
+                  {selectedStudent.nationalId}
                 </span>
               </div>
               <div>
-                <span className="text-[#5A6577] block">کلاس و پایه</span>
-                <span className="font-bold text-[#141B24]">
-                  {selectedStudent.className}
+                <span className="text-[#6B7280] block">کلاس و پایه</span>
+                <span className="font-bold">
+                  {selectedStudent.classCode} ({selectedStudent.grade})
                 </span>
               </div>
               <div>
-                <span className="text-[#5A6577] block">رتبه در پایه</span>
-                <span className="font-bold text-[#0F6E5C] tabular-nums">
-                  نفر {rankedStudents.findIndex((s) => s.id === selectedStudent.id) + 1} از{" "}
-                  {rankedStudents.length}
+                <span className="text-[#6B7280] block">رتبه</span>
+                <span className="font-bold text-[#0F766E] tabular-nums">
+                  نفر{" "}
+                  {rankedStudents.findIndex(
+                    (s) => s.id === selectedStudent.id
+                  ) + 1}{" "}
+                  از {rankedStudents.length}
                 </span>
               </div>
             </div>
 
-            <table className="w-full text-right text-xs border border-[#E4E2DA]">
-              <thead className="bg-[#F9F8F5] border-b border-[#E4E2DA]">
+            {/* Score Entry Form (Hidden when printing) */}
+            <form
+              onSubmit={handleSaveScore}
+              className="p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-3 text-xs no-print"
+            >
+              <div className="font-bold text-[#0F766E]">
+                ثبت / ویرایش نمره دروس تعریف‌شده:
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="block text-[11px] mb-1">درس</label>
+                  <select
+                    value={editSubjectId}
+                    onChange={(e) => setEditSubjectId(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8EAEF]"
+                  >
+                    {subjects.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] mb-1">میان‌ترم</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={0.25}
+                    value={midterm}
+                    onChange={(e) => setMidterm(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8EAEF] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] mb-1">پایانی</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={0.25}
+                    value={finalExam}
+                    onChange={(e) => setFinalExam(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8EAEF] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] mb-1">مستمر</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={0.25}
+                    value={continuous}
+                    onChange={(e) => setContinuous(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8EAEF] tabular-nums"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingScore}
+                  className="py-2 px-3 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  ثبت نمره
+                </button>
+              </div>
+            </form>
+
+            <table className="w-full text-right text-xs border border-[#E8EAEF]">
+              <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF]">
                 <tr>
                   <th className="py-2.5 px-3 font-semibold">نام درس</th>
                   <th className="py-2.5 px-3 font-semibold">ضریب</th>
                   <th className="py-2.5 px-3 font-semibold">میان‌ترم</th>
                   <th className="py-2.5 px-3 font-semibold">پایانی</th>
+                  <th className="py-2.5 px-3 font-semibold">مستمر</th>
                   <th className="py-2.5 px-3 font-semibold">نمره کل</th>
-                  <th className="py-2.5 px-3 font-semibold">میانگین کلاس</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E2DA] tabular-nums">
-                {subjectRows.map((row) => (
-                  <tr key={row.subject}>
-                    <td className="py-2.5 px-3 font-semibold text-[#141B24]">
-                      {row.subject}
+              <tbody className="divide-y divide-[#E8EAEF] tabular-nums">
+                {selectedRows.map((row) => (
+                  <tr key={row.subjectId}>
+                    <td className="py-2.5 px-3 font-bold">
+                      {row.subjectTitle}
                     </td>
                     <td className="py-2.5 px-3">{row.coefficient}</td>
                     <td className="py-2.5 px-3">{row.midterm}</td>
                     <td className="py-2.5 px-3">{row.finalExam}</td>
-                    <td className="py-2.5 px-3 font-bold text-[#0F6E5C]">
+                    <td className="py-2.5 px-3">{row.continuous}</td>
+                    <td className="py-2.5 px-3 font-extrabold text-[#0F766E]">
                       {row.total}
                     </td>
-                    <td className="py-2.5 px-3 text-[#5A6577]">{row.classAvg}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
 
-            <div className="flex items-center justify-between pt-3 border-t border-[#E4E2DA] text-xs">
+            <div className="flex items-center justify-between pt-3 border-t border-[#E8EAEF] text-xs">
               <div>
-                <span className="text-[#5A6577]">معدل کل نهایی: </span>
-                <span className="text-lg font-extrabold text-[#0F6E5C] tabular-nums">
-                  {selectedStudent.gpa.toFixed(2)}
+                <span className="text-[#6B7280]">معدل کل محاسبه‌شده: </span>
+                <span className="text-lg font-extrabold text-[#0F766E] tabular-nums">
+                  {calculatedGpa.toFixed(2)}
                 </span>
               </div>
-              <div className="text-left text-[#5A6577]">
-                مهر و امضای مدیریت مجتمع: دکتر سهراب مرادی
+              <div className="text-left text-[#6B7280]">
+                مهر و امضای مدیریت مجتمع
               </div>
             </div>
 
@@ -240,7 +418,7 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
               <div className="p-3.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2 text-xs">
                 <div className="font-bold inline-flex items-center gap-1.5 text-[#0F766E]">
                   <FileCheck2 className="w-4 h-4" />
-                  نمرات ثبت‌شده از آزمون‌های آنلاین
+                  نمرات آزمون‌های آنلاین
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {examResults
