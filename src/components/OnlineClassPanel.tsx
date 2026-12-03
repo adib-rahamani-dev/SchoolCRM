@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Video,
   Plus,
@@ -9,7 +9,6 @@ import {
   Unlock,
   Radio,
   AlertCircle,
-  CheckCircle2,
   Users,
   Presentation,
   Power,
@@ -17,6 +16,11 @@ import {
   Link2,
   Copy,
   Check,
+  Search,
+  Sparkles,
+  X,
+  ExternalLink,
+  Loader2,
 } from "lucide-react";
 import { CustomClassroomFrame } from "@/components/CustomClassroomFrame";
 
@@ -27,7 +31,7 @@ export interface HamyarRoom {
   locked?: boolean;
   boardVisible?: boolean;
   durationMinutes?: number;
-  startsAt?: string;
+  startsAt?: string | null;
 }
 
 interface HamyarMember {
@@ -65,8 +69,14 @@ export function OnlineClassPanel({
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Create Room Form
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  // Search & Filter
+  const [searchQuery, setSearchQuery] = useState("");
+  const [stateFilter, setStateFilter] = useState<"all" | "open" | "ended">(
+    "all"
+  );
+
+  // Create Room Modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDuration, setNewDuration] = useState(90);
   const [orgAccess, setOrgAccess] = useState(true);
@@ -78,12 +88,13 @@ export function OnlineClassPanel({
   const [memberPhone, setMemberPhone] = useState("");
   const [provisioning, setProvisioning] = useState(false);
 
-  // Active Embed Iframe
+  // Active Classroom Embed
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
-  const [activeRoom, setActiveRoom] = useState<HamyarRoom | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [patchingId, setPatchingId] = useState<string | null>(null);
 
-  // Classroom Link Control State
+  // Link Manager per room
   const [linkManagerRoomId, setLinkManagerRoomId] = useState<string | null>(
     null
   );
@@ -93,6 +104,11 @@ export function OnlineClassPanel({
     {}
   );
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
+
+  const activeRoom = useMemo(
+    () => rooms.find((r) => r.id === activeRoomId) || null,
+    [rooms, activeRoomId]
+  );
 
   const syncRooms = useCallback(
     (list: HamyarRoom[]) => {
@@ -192,7 +208,7 @@ export function OnlineClassPanel({
       const data = await res.json();
       if (res.ok && data.ok) {
         setNewTitle("");
-        setShowCreateForm(false);
+        setShowCreateModal(false);
         await refreshData();
       } else {
         setErrorMsg(data.error || "خطا در ایجاد کلاس.");
@@ -210,16 +226,30 @@ export function OnlineClassPanel({
       boardVisible?: boolean;
     }
   ) => {
-    const res = await fetch("/api/hamyar/rooms", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomId, ...updates }),
-    });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      await refreshData();
-    } else {
-      setErrorMsg(data.error || "خطا در بروزرسانی کلاس.");
+    setPatchingId(roomId);
+    setErrorMsg(null);
+    // Optimistic update for instant feedback
+    const prevRooms = rooms;
+    syncRooms(
+      rooms.map((r) => (r.id === roomId ? { ...r, ...updates } : r))
+    );
+
+    try {
+      const res = await fetch("/api/hamyar/rooms", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId, ...updates }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        syncRooms(prevRooms);
+        setErrorMsg(data.error || "خطا در بروزرسانی کلاس.");
+      }
+    } catch {
+      syncRooms(prevRooms);
+      setErrorMsg("خطا در ارتباط با سرور همیار.");
+    } finally {
+      setPatchingId(null);
     }
   };
 
@@ -245,7 +275,7 @@ export function OnlineClassPanel({
       const url = data.embed?.embedUrl || data.embed?.url;
       if (res.ok && url) {
         setEmbedUrl(url);
-        setActiveRoom(room);
+        setActiveRoomId(room.id);
       } else {
         setErrorMsg(data.error || "دریافت لینک ورود به کلاس ناموفق بود.");
       }
@@ -288,7 +318,7 @@ export function OnlineClassPanel({
       setCopiedRoomId(roomId);
       setTimeout(() => setCopiedRoomId(null), 2000);
     } catch {
-      // Fallback if clipboard blocked
+      // Ignore clipboard errors
     }
   };
 
@@ -339,6 +369,17 @@ export function OnlineClassPanel({
     }
   };
 
+  const filteredRooms = useMemo(() => {
+    return rooms.filter((r) => {
+      const matchesQuery = r.title
+        .toLowerCase()
+        .includes(searchQuery.trim().toLowerCase());
+      const matchesFilter =
+        stateFilter === "all" || r.state === stateFilter;
+      return matchesQuery && matchesFilter;
+    });
+  }, [rooms, searchQuery, stateFilter]);
+
   // Custom Branded Classroom UI wrapping Hamyar SFU Iframe
   if (embedUrl && activeRoom) {
     return (
@@ -349,7 +390,7 @@ export function OnlineClassPanel({
         isStudentMode={isStudentMode}
         onExit={() => {
           setEmbedUrl(null);
-          setActiveRoom(null);
+          setActiveRoomId(null);
         }}
         onRefreshEmbed={() =>
           handleJoinRoom(activeRoom, isStudentMode ? "attendee" : "host")
@@ -366,185 +407,287 @@ export function OnlineClassPanel({
     );
   }
 
+  const roomLimit = usage?.plan?.roomLimit ?? 20;
+  const memberLimit = usage?.plan?.memberLimit ?? 300;
+  const roomPercent = Math.min(100, Math.round((rooms.length / roomLimit) * 100));
+
   return (
     <div className="space-y-6">
-      {/* Top Connection & Action Bar */}
-      <div className="card-clean p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          {status === "connected" ? (
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
+      {/* Premium Header & Live Plan Quota Card */}
+      <div className="card-clean p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+              <Video className="w-6 h-6" />
             </div>
-          ) : (
-            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <AlertCircle className="w-5 h-5" />
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-extrabold">
+                  مرکز کلاس‌های آنلاین همیار
+                </h2>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                    status === "connected"
+                      ? "bg-emerald-500/10 text-emerald-600"
+                      : status === "loading"
+                      ? "bg-slate-500/10 text-[#6B7280]"
+                      : "bg-rose-500/10 text-rose-600"
+                  }`}
+                >
+                  {status === "connected"
+                    ? `پلن ${usage?.plan?.title || "مدرسه"} • متصل`
+                    : status === "loading"
+                    ? "در حال همگام‌سازی..."
+                    : "خطا در اتصال"}
+                </span>
+              </div>
+              <p className="text-xs text-[#6B7280] mt-1">
+                {status === "error"
+                  ? errorMsg
+                  : "ساخت، قفل‌گذاری، کنترل تخته، صدور لینک اختصاصی و برگزاری زنده با زیرساخت همیار"}
+              </p>
             </div>
-          )}
-          <div>
-            <h2 className="text-sm font-bold text-[#111827]">
-              مدیریت کلاس‌های آنلاین همیار
-            </h2>
-            <p className="text-xs text-[#6B7280] mt-0.5">
-              {status === "loading"
-                ? "در حال همگام‌سازی با سرور همیار..."
-                : status === "connected"
-                ? `متصل به پلن ${usage?.plan?.title || "مدرسه"} • ${rooms.length} از ${usage?.plan?.roomLimit ?? 20} کلاس • ${members.length} از ${usage?.plan?.memberLimit ?? 300} عضو`
-                : errorMsg}
-            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {!isStudentMode && (
+              <div className="inline-flex p-1 rounded-xl bg-[#F4F5F7] gap-1">
+                <button
+                  onClick={() => setSubTab("rooms")}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    subTab === "rooms"
+                      ? "bg-white text-[#111827] shadow-xs"
+                      : "text-[#6B7280]"
+                  }`}
+                >
+                  کلاس‌ها ({rooms.length})
+                </button>
+                <button
+                  onClick={() => setSubTab("members")}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    subTab === "members"
+                      ? "bg-white text-[#111827] shadow-xs"
+                      : "text-[#6B7280]"
+                  }`}
+                >
+                  اعضای مجموعه ({members.length})
+                </button>
+              </div>
+            )}
+
+            <button
+              onClick={refreshData}
+              className="p-2.5 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] hover:bg-[#EFF1F5] text-[#6B7280] cursor-pointer"
+              title="بروزرسانی"
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${status === "loading" ? "animate-spin" : ""}`}
+              />
+            </button>
+
+            {!isStudentMode && subTab === "rooms" && (
+              <button
+                onClick={() => setShowCreateModal(true)}
+                className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                ساخت کلاس جدید
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {!isStudentMode && (
-            <div className="inline-flex p-1 rounded-xl bg-[#F4F5F7] gap-1">
-              <button
-                onClick={() => setSubTab("rooms")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                  subTab === "rooms"
-                    ? "bg-white text-[#111827] shadow-xs"
-                    : "text-[#6B7280]"
-                }`}
-              >
-                کلاس‌ها ({rooms.length})
-              </button>
-              <button
-                onClick={() => setSubTab("members")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                  subTab === "members"
-                    ? "bg-white text-[#111827] shadow-xs"
-                    : "text-[#6B7280]"
-                }`}
-              >
-                اعضای مجموعه ({members.length})
-              </button>
+        {/* Search, Filter & Quota Strip */}
+        {subTab === "rooms" && (
+          <div className="pt-4 border-t border-[#E8EAEF] flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 flex-wrap flex-1">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-4 h-4 text-[#6B7280] absolute right-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="جستجوی نام کلاس..."
+                  className="w-full pr-9 pl-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div className="inline-flex p-1 rounded-xl bg-[#F4F5F7] gap-1 text-[11px]">
+                {(
+                  [
+                    { id: "all", label: "همه" },
+                    { id: "open", label: "در حال برگزاری" },
+                    { id: "ended", label: "پایان یافته" },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setStateFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                      stateFilter === f.id
+                        ? "bg-white text-[#111827] shadow-xs"
+                        : "text-[#6B7280]"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
 
-          <button
-            onClick={refreshData}
-            className="p-2.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8F9FB] text-[#6B7280] cursor-pointer"
-            title="بروزرسانی"
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
-
-          {!isStudentMode && subTab === "rooms" && (
-            <button
-              onClick={() => setShowCreateForm((v) => !v)}
-              className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              ساخت کلاس جدید
-            </button>
-          )}
-        </div>
+            {!isStudentMode && (
+              <div className="flex items-center gap-4 text-xs">
+                <div className="w-36 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#6B7280] tabular-nums">
+                    <span>ظرفیت کلاس</span>
+                    <span className="font-bold text-[#111827]">
+                      {rooms.length}/{roomLimit}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[#E8EAEF] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0F766E] transition-all"
+                      style={{ width: `${roomPercent}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#6B7280] tabular-nums">
+                  اعضا:{" "}
+                  <span className="font-bold text-[#111827]">
+                    {members.length}/{memberLimit}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {errorMsg && status === "connected" && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
           {errorMsg}
         </div>
       )}
 
-      {/* Create Room Form */}
-      {!isStudentMode && subTab === "rooms" && showCreateForm && (
-        <form
-          onSubmit={handleCreateRoom}
-          className="card-clean p-6 space-y-4 border-2 border-[#0F766E]/20"
-        >
-          <h3 className="text-sm font-bold text-[#111827]">
-            ایجاد کلاس آنلاین جدید در مجموعه همیار
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                عنوان کلاس
-              </label>
-              <input
-                type="text"
-                required
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="مثال: ریاضی دهم — جلسه اول"
-                className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E5E7EB] rounded-xl focus:outline-none focus:border-[#0F766E]"
-              />
+      {/* Create Room Modal */}
+      {showCreateModal && !isStudentMode && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateRoom}
+            className="card-clean w-full max-w-lg p-6 space-y-5"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3.5">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#0F766E]" />
+                <h3 className="text-base font-extrabold">
+                  ساخت کلاس آنلاین جدید
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F4F5F7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#4B5563] mb-1.5">
-                مدت زمان (دقیقه)
-              </label>
-              <input
-                type="number"
-                min={10}
-                max={480}
-                value={newDuration}
-                onChange={(e) => setNewDuration(Number(e.target.value))}
-                className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E5E7EB] rounded-xl tabular-nums"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold mb-1.5">
+                  نام کلاس یا کد درس
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="مثال: ریاضی ۱ — کلاس ۱۰۱"
+                  className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1.5">
+                  مدت (دقیقه)
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={480}
+                  value={newDuration}
+                  onChange={(e) => setNewDuration(Number(e.target.value))}
+                  className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl tabular-nums"
+                />
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-6 text-xs text-[#4B5563]">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={orgAccess}
-                onChange={(e) => setOrgAccess(e.target.checked)}
-                className="accent-[#0F766E] w-4 h-4"
-              />
-              فقط اعضای مجموعه دسترسی داشته باشند
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={openParticipation}
-                onChange={(e) => setOpenParticipation(e.target.checked)}
-                className="accent-[#0F766E] w-4 h-4"
-              />
-              مشارکت آزاد صدا و تصویر برای دانش‌آموزان
-            </label>
-          </div>
+            <div className="space-y-2.5 p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] text-xs">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orgAccess}
+                  onChange={(e) => setOrgAccess(e.target.checked)}
+                  className="accent-[#0F766E] w-4 h-4"
+                />
+                <span>محدود به اعضای مجموعه آموزشی</span>
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={openParticipation}
+                  onChange={(e) => setOpenParticipation(e.target.checked)}
+                  className="accent-[#0F766E] w-4 h-4"
+                />
+                <span>دسترسی باز صدا و تصویر برای دانش‌آموزان</span>
+              </label>
+            </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowCreateForm(false)}
-              className="px-4 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#6B7280] cursor-pointer"
-            >
-              انصراف
-            </button>
-            <button
-              type="submit"
-              disabled={creating}
-              className="px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-            >
-              {creating ? "در حال ساخت..." : "ثبت و ایجاد کلاس"}
-            </button>
-          </div>
-        </form>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-[#E8EAEF] text-xs font-semibold text-[#6B7280] cursor-pointer"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {creating ? "در حال ایجاد..." : "ایجاد کلاس"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
-      {/* Rooms List or Empty State */}
+      {/* Rooms Grid */}
       {subTab === "rooms" && (
         <>
-          {rooms.length === 0 ? (
+          {filteredRooms.length === 0 ? (
             <div className="card-clean p-12 text-center space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-[#F4F5F7] text-[#6B7280] flex items-center justify-center mx-auto">
                 <Video className="w-7 h-7" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-bold text-[#111827]">
-                  هنوز هیچ کلاسی ساخته نشده است
+                <h3 className="text-base font-bold">
+                  {rooms.length === 0
+                    ? "هنوز هیچ کلاسی ساخته نشده است"
+                    : "کلاسی با این فیلتر پیدا نشد"}
                 </h3>
-                <p className="text-xs text-[#6B7280] max-w-md mx-auto leading-relaxed">
+                <p className="text-xs text-[#6B7280] max-w-md mx-auto">
                   {isStudentMode
-                    ? "وقتی مدیر یا دبیر کلاس جدیدی ایجاد کند، در این بخش نمایش داده می‌شود."
-                    : "برای شروع، روی دکمه «ساخت کلاس جدید» کلیک کنید تا اولین کلاس آنلاین مجموعه در همیار ایجاد شود."}
+                    ? "به محض ایجاد کلاس توسط مدیر، از همین بخش می‌توانید وارد شوید."
+                    : "روی دکمه «ساخت کلاس جدید» کلیک کنید تا کلاس آنلاین در همیار ساخته شود."}
                 </p>
               </div>
-              {!isStudentMode && (
+              {!isStudentMode && rooms.length === 0 && (
                 <button
-                  onClick={() => setShowCreateForm(true)}
+                  onClick={() => setShowCreateModal(true)}
                   className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -554,121 +697,143 @@ export function OnlineClassPanel({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {rooms.map((room) => (
-                <div
-                  key={room.id}
-                  className="card-clean p-6 flex flex-col justify-between gap-5"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 ${
-                          room.state === "open"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : room.state === "ended"
-                            ? "bg-slate-100 text-slate-600"
-                            : "bg-amber-50 text-amber-800"
-                        }`}
-                      >
-                        {room.state === "open" && (
-                          <Radio className="w-3 h-3 animate-pulse" />
-                        )}
-                        {room.state === "open"
-                          ? "در حال برگزاری"
-                          : room.state === "ended"
-                          ? "پایان یافته"
-                          : "زمان‌بندی شده"}
-                      </span>
+              {filteredRooms.map((room) => {
+                const isOpen = room.state === "open";
+                const isEnded = room.state === "ended";
+                const isBusy = patchingId === room.id;
 
-                      <div className="flex items-center gap-2 text-xs text-[#6B7280]">
-                        {room.locked && (
-                          <span className="inline-flex items-center gap-1 text-amber-700">
-                            <Lock className="w-3.5 h-3.5" />
-                            قفل
+                return (
+                  <div
+                    key={room.id}
+                    className={`card-clean p-6 flex flex-col justify-between gap-5 border-t-4 ${
+                      isOpen
+                        ? "border-t-emerald-500"
+                        : isEnded
+                        ? "border-t-slate-400"
+                        : "border-t-amber-500"
+                    }`}
+                  >
+                    {/* Card Header */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 ${
+                            isOpen
+                              ? "bg-emerald-500/10 text-emerald-600"
+                              : isEnded
+                              ? "bg-slate-500/10 text-[#6B7280]"
+                              : "bg-amber-500/10 text-amber-600"
+                          }`}
+                        >
+                          {isOpen && (
+                            <Radio className="w-3 h-3 animate-pulse" />
+                          )}
+                          {isOpen
+                            ? "در حال برگزاری"
+                            : isEnded
+                            ? "پایان یافته"
+                            : "زمان‌بندی شده"}
+                        </span>
+
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-semibold ${
+                              room.locked
+                                ? "bg-amber-500/10 text-amber-600"
+                                : "bg-[#F4F5F7] text-[#6B7280]"
+                            }`}
+                          >
+                            {room.locked ? "قفل ورود" : "ورود آزاد"}
                           </span>
-                        )}
-                        {room.durationMinutes && (
-                          <span className="tabular-nums">
-                            {room.durationMinutes} دقیقه
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-semibold ${
+                              room.boardVisible !== false
+                                ? "bg-teal-500/10 text-[#0F766E]"
+                                : "bg-[#F4F5F7] text-[#6B7280]"
+                            }`}
+                          >
+                            {room.boardVisible !== false
+                              ? "تخته فعال"
+                              : "تخته مخفی"}
                           </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-lg font-extrabold">{room.title}</h3>
+                        {isBusy && (
+                          <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
                         )}
                       </div>
                     </div>
 
-                    <h3 className="text-base font-extrabold text-[#111827]">
-                      {room.title}
-                    </h3>
-                  </div>
+                    {/* Controls & Join */}
+                    <div className="space-y-3 pt-4 border-t border-[#E8EAEF]">
+                      {!isStudentMode && (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <button
+                            onClick={() =>
+                              handlePatchRoom(room.id, {
+                                state: isOpen ? "ended" : "open",
+                              })
+                            }
+                            disabled={isBusy}
+                            className="py-2 px-2.5 rounded-xl bg-[#F8F9FB] hover:bg-[#EFF1F5] border border-[#E8EAEF] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            {isOpen ? "پایان" : "شروع"}
+                          </button>
 
-                  <div className="space-y-3 pt-3 border-t border-[#E8EAEF]">
-                    {!isStudentMode && (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          onClick={() =>
-                            handlePatchRoom(room.id, {
-                              state: room.state === "open" ? "ended" : "open",
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Power className="w-3.5 h-3.5" />
-                          {room.state === "open" ? "پایان کلاس" : "باز کردن کلاس"}
-                        </button>
+                          <button
+                            onClick={() =>
+                              handlePatchRoom(room.id, { locked: !room.locked })
+                            }
+                            disabled={isBusy}
+                            className="py-2 px-2.5 rounded-xl bg-[#F8F9FB] hover:bg-[#EFF1F5] border border-[#E8EAEF] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {room.locked ? (
+                              <Unlock className="w-3.5 h-3.5 text-amber-600" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5" />
+                            )}
+                            {room.locked ? "باز کردن" : "قفل"}
+                          </button>
 
-                        <button
-                          onClick={() =>
-                            handlePatchRoom(room.id, { locked: !room.locked })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          {room.locked ? (
-                            <Unlock className="w-3.5 h-3.5" />
-                          ) : (
-                            <Lock className="w-3.5 h-3.5" />
-                          )}
-                          {room.locked ? "باز کردن قفل" : "قفل ورود"}
-                        </button>
+                          <button
+                            onClick={() =>
+                              handlePatchRoom(room.id, {
+                                boardVisible: !(room.boardVisible ?? true),
+                              })
+                            }
+                            disabled={isBusy}
+                            className="py-2 px-2.5 rounded-xl bg-[#F8F9FB] hover:bg-[#EFF1F5] border border-[#E8EAEF] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Presentation className="w-3.5 h-3.5" />
+                            تخته
+                          </button>
 
-                        <button
-                          onClick={() =>
-                            handlePatchRoom(room.id, {
-                              boardVisible: !(room.boardVisible ?? true),
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Presentation className="w-3.5 h-3.5" />
-                          {room.boardVisible === false
-                            ? "نمایش تخته"
-                            : "مخفی‌سازی تخته"}
-                        </button>
+                          <button
+                            onClick={() =>
+                              setLinkManagerRoomId((prev) =>
+                                prev === room.id ? null : room.id
+                              )
+                            }
+                            className={`py-2 px-2.5 rounded-xl border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                              linkManagerRoomId === room.id
+                                ? "bg-[#0F766E]/10 border-[#0F766E]/30 text-[#0F766E]"
+                                : "bg-[#F8F9FB] hover:bg-[#EFF1F5] border-[#E8EAEF]"
+                            }`}
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            لینک
+                          </button>
+                        </div>
+                      )}
 
-                        <button
-                          onClick={() =>
-                            setLinkManagerRoomId((prev) =>
-                              prev === room.id ? null : room.id
-                            )
-                          }
-                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                            linkManagerRoomId === room.id
-                              ? "bg-[#0F766E]/15 text-[#0F766E]"
-                              : "bg-[#F4F5F7] hover:bg-[#E5E7EB] text-[#111827]"
-                          }`}
-                        >
-                          <Link2 className="w-3.5 h-3.5" />
-                          کنترل لینک
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Classroom Link Control Panel */}
-                    {!isStudentMode && linkManagerRoomId === room.id && (
-                      <div className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-3 text-xs">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[11px] text-[#6B7280] mb-1">
-                              نوع لینک
-                            </label>
+                      {/* Classroom Link Control Drawer */}
+                      {!isStudentMode && linkManagerRoomId === room.id && (
+                        <div className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-3 text-xs">
+                          <div className="grid grid-cols-2 gap-2">
                             <select
                               value={linkRole}
                               onChange={(e) =>
@@ -676,92 +841,101 @@ export function OnlineClassPanel({
                                   e.target.value as "attendee" | "host"
                                 )
                               }
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF]"
+                              className="px-2.5 py-2 rounded-xl bg-white border border-[#E8EAEF] font-medium"
                             >
                               <option value="attendee">لینک دانش‌آموز</option>
                               <option value="host">لینک دبیر (میزبان)</option>
                             </select>
-                          </div>
-                          <div>
-                            <label className="block text-[11px] text-[#6B7280] mb-1">
-                              اعتبار لینک
-                            </label>
+
                             <select
                               value={linkTtl}
                               onChange={(e) =>
                                 setLinkTtl(Number(e.target.value))
                               }
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF]"
+                              className="px-2.5 py-2 rounded-xl bg-white border border-[#E8EAEF] font-medium"
                             >
-                              <option value={300}>۵ دقیقه</option>
-                              <option value={900}>۱۵ دقیقه</option>
-                              <option value={1800}>۳۰ دقیقه</option>
+                              <option value={300}>اعتبار ۵ دقیقه</option>
+                              <option value={900}>اعتبار ۱۵ دقیقه</option>
+                              <option value={1800}>اعتبار ۳۰ دقیقه</option>
                             </select>
                           </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleGenerateShareLink(room)}
+                            disabled={joiningId === room.id}
+                            className="w-full py-2 rounded-xl bg-[#111827] text-white font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            {joiningId === room.id
+                              ? "در حال ساخت لینک..."
+                              : "تولید لینک اختصاصی ورود"}
+                          </button>
+
+                          {generatedLinks[room.id] && (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                readOnly
+                                dir="ltr"
+                                value={generatedLinks[room.id]}
+                                className="flex-1 px-2.5 py-2 rounded-xl bg-white border border-[#E8EAEF] font-mono text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyLink(
+                                    room.id,
+                                    generatedLinks[room.id]
+                                  )
+                                }
+                                className="p-2 rounded-xl bg-[#0F766E] text-white cursor-pointer"
+                                title="کپی لینک"
+                              >
+                                {copiedRoomId === room.id ? (
+                                  <Check className="w-4 h-4" />
+                                ) : (
+                                  <Copy className="w-4 h-4" />
+                                )}
+                              </button>
+                              <a
+                                href={generatedLinks[room.id]}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="p-2 rounded-xl border border-[#E8EAEF] bg-white"
+                                title="باز کردن لینک"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
+                            </div>
+                          )}
                         </div>
+                      )}
 
-                        <button
-                          type="button"
-                          onClick={() => handleGenerateShareLink(room)}
-                          disabled={joiningId === room.id}
-                          className="w-full py-2 rounded-xl bg-[#111827] text-white font-semibold cursor-pointer disabled:opacity-60"
-                        >
-                          {joiningId === room.id
-                            ? "در حال ساخت لینک..."
-                            : "تولید لینک اختصاصی ورود"}
-                        </button>
-
-                        {generatedLinks[room.id] && (
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              readOnly
-                              dir="ltr"
-                              value={generatedLinks[room.id]}
-                              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#E8EAEF] font-mono text-[11px]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyLink(
-                                  room.id,
-                                  generatedLinks[room.id]
-                                )
-                              }
-                              className="p-2 rounded-lg bg-[#0F766E] text-white cursor-pointer"
-                              title="کپی لینک"
-                            >
-                              {copiedRoomId === room.id ? (
-                                <Check className="w-3.5 h-3.5" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
+                      <button
+                        onClick={() =>
+                          handleJoinRoom(
+                            room,
+                            isStudentMode ? "attendee" : "host"
+                          )
+                        }
+                        disabled={joiningId === room.id}
+                        className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
+                      >
+                        {joiningId === room.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Video className="w-4 h-4" />
                         )}
-                      </div>
-                    )}
-
-                    <button
-                      onClick={() =>
-                        handleJoinRoom(
-                          room,
-                          isStudentMode ? "attendee" : "host"
-                        )
-                      }
-                      disabled={joiningId === room.id}
-                      className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                    >
-                      <Video className="w-4 h-4" />
-                      {joiningId === room.id
-                        ? "در حال دریافت لینک ایمن..."
-                        : isStudentMode
-                        ? "ورود به کلاس آنلاین"
-                        : "ورود به عنوان مدیر / دبیر"}
-                    </button>
+                        {joiningId === room.id
+                          ? "در حال اتصال به کلاس..."
+                          : isStudentMode
+                          ? "ورود به کلاس آنلاین"
+                          : "ورود به کلاس (میزبان / دبیر)"}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </>
@@ -775,7 +949,7 @@ export function OnlineClassPanel({
             className="card-clean p-5 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
           >
             <div>
-              <label className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+              <label className="block text-xs font-semibold mb-1.5">
                 نام عضو جدید
               </label>
               <input
@@ -784,11 +958,11 @@ export function OnlineClassPanel({
                 value={memberName}
                 onChange={(e) => setMemberName(e.target.value)}
                 placeholder="مثال: استاد شریفی"
-                className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E5E7EB] rounded-xl"
+                className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#4B5563] mb-1.5">
+              <label className="block text-xs font-semibold mb-1.5">
                 شماره موبایل
               </label>
               <input
@@ -798,7 +972,7 @@ export function OnlineClassPanel({
                 value={memberPhone}
                 onChange={(e) => setMemberPhone(e.target.value)}
                 placeholder="09120000000"
-                className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E5E7EB] rounded-xl font-mono"
+                className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-mono"
               />
             </div>
             <button
@@ -814,7 +988,7 @@ export function OnlineClassPanel({
           <div className="card-clean overflow-hidden">
             <div className="px-5 py-4 border-b border-[#E8EAEF] flex items-center gap-2">
               <Users className="w-4 h-4 text-[#0F766E]" />
-              <h3 className="text-sm font-bold text-[#111827]">
+              <h3 className="text-sm font-bold">
                 اعضای ثبت‌شده در مجموعه همیار
               </h3>
             </div>
@@ -825,9 +999,7 @@ export function OnlineClassPanel({
                   className="p-4 flex items-center justify-between text-xs"
                 >
                   <div>
-                    <span className="font-bold text-[#111827] text-sm">
-                      {m.name}
-                    </span>
+                    <span className="font-bold text-sm">{m.name}</span>
                     <span className="block text-[#6B7280] mt-0.5">
                       نقش: {m.role}
                     </span>
@@ -836,8 +1008,8 @@ export function OnlineClassPanel({
                     <span
                       className={`px-2.5 py-1 rounded-full font-semibold ${
                         m.status === "active"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-rose-50 text-rose-700"
+                          ? "bg-emerald-500/10 text-emerald-600"
+                          : "bg-rose-500/10 text-rose-600"
                       }`}
                     >
                       {m.status === "active" ? "فعال" : "معلق"}
@@ -845,7 +1017,7 @@ export function OnlineClassPanel({
                     {m.role !== "owner" && (
                       <button
                         onClick={() => handleToggleMemberStatus(m)}
-                        className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] hover:bg-[#F4F5F7] font-semibold cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl border border-[#E8EAEF] hover:bg-[#F4F5F7] font-semibold cursor-pointer"
                       >
                         {m.status === "active" ? "تعلیق" : "فعال‌سازی"}
                       </button>
