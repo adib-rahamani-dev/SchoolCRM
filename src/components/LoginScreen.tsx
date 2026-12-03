@@ -18,30 +18,15 @@ interface LoginScreenProps {
   onLoginSuccess: (session: SessionPayload) => void;
 }
 
-const SAMPLE_LOGINS = [
-  { label: "مدیر کل سامانه", nationalId: "0078123456", badge: "همه کلاس‌ها" },
-  { label: "معاون آموزشی", nationalId: "0081234567", badge: "مدیریت آموزش" },
-  { label: "حسن آقاجانی", nationalId: "88513058", badge: "دبیر" },
-  { label: "ادیب رحمانی", nationalId: "4380696561", badge: "دانش‌آموز 101B" },
-  { label: "امیرعباس رحمانی", nationalId: "4380694488", badge: "دانش‌آموز 101A" },
-  { label: "آبتین رحمانی", nationalId: "4380631796", badge: "دانش‌آموز 301A" },
-];
-
 export function LoginScreen({
   darkMode,
   onToggleDark,
   onLoginSuccess,
 }: LoginScreenProps) {
-  const [username, setUsername] = useState("0078123456");
-  const [password, setPassword] = useState("0078123456");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const fillCredentials = (nationalId: string) => {
-    setUsername(nationalId);
-    setPassword(nationalId);
-    setError(null);
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,10 +84,10 @@ export function LoginScreen({
         </button>
       </div>
 
-      <div className="max-w-4xl w-full mx-auto my-8 grid grid-cols-1 lg:grid-cols-5 gap-6 items-stretch">
+      <div className="max-w-md w-full mx-auto my-8">
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-3 card-clean p-7 sm:p-8 space-y-6 flex flex-col justify-between"
+          className="card-clean p-7 sm:p-8 space-y-6 flex flex-col justify-between"
         >
           <div className="space-y-2">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-[#0F766E] dark:text-emerald-400 text-xs font-semibold">
@@ -162,47 +147,10 @@ export function LoginScreen({
             disabled={loading}
             className="w-full py-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
           >
-            <span>{loading ? "در حال بررسی کد ملی..." : "ورود به پنل"}</span>
+            <span>{loading ? "در حال بررسی اطلاعات..." : "ورود به پنل"}</span>
             <ArrowLeft className="w-4 h-4" />
           </button>
         </form>
-
-        <div className="lg:col-span-2 card-clean p-6 space-y-4">
-          <div>
-            <h2 className="text-sm font-bold">کدهای ملی نمونه (جهت تست)</h2>
-            <p className="text-xs text-[#6B7280] mt-1">
-              روی هر کاربر کلیک کنید تا کد ملی جایگذاری شود:
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            {SAMPLE_LOGINS.map((acc) => {
-              const active = username === acc.nationalId;
-              return (
-                <button
-                  key={acc.nationalId}
-                  type="button"
-                  onClick={() => fillCredentials(acc.nationalId)}
-                  className={`w-full p-3 rounded-xl border text-right transition-all cursor-pointer ${
-                    active
-                      ? "border-[#0F766E] bg-[#0F766E]/10"
-                      : "border-[#E8EAEF] bg-[#F8F9FB] hover:border-[#0F766E]/40"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold">{acc.label}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] font-semibold">
-                      {acc.badge}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-mono text-[#6B7280] mt-1">
-                    {acc.nationalId}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
       </div>
 
       <div className="text-center text-xs text-[#6B7280]">
