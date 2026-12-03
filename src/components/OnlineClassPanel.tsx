@@ -293,28 +293,7 @@ export function OnlineClassPanel({
     setJoiningId(room.id);
     setErrorMsg(null);
     try {
-      // Use full Hamyar Classroom via Embed (includes full chat, whiteboard, and host/teacher controls)
-      const res = await fetch("/api/hamyar/embed", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          roomId: room.id,
-          participantName,
-          externalUserId,
-          role,
-          ttlSeconds: 1200,
-        }),
-      });
-      const data = await res.json();
-      const url = data.embed?.embedUrl || data.embed?.url;
-      if (res.ok && url) {
-        setEmbedUrl(url);
-        setLivekitSession(null);
-        setActiveRoomId(room.id);
-        return;
-      }
-
-      // Fallback to native LiveKit Token if embed isn't available
+      // Try 100% Native LiveKit Token first (stable, no iframe crash)
       const lkRes = await fetch("/api/hamyar/livekit-token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -334,9 +313,30 @@ export function OnlineClassPanel({
         });
         setEmbedUrl(null);
         setActiveRoomId(room.id);
+        return;
+      }
+
+      // Fallback to iframe embed if livekit-token isn't available
+      const res = await fetch("/api/hamyar/embed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomId: room.id,
+          participantName,
+          externalUserId,
+          role,
+          ttlSeconds: 1200,
+        }),
+      });
+      const data = await res.json();
+      const url = data.embed?.embedUrl || data.embed?.url;
+      if (res.ok && url) {
+        setEmbedUrl(url);
+        setLivekitSession(null);
+        setActiveRoomId(room.id);
       } else {
         setErrorMsg(
-          data.error || lkData.error || "دریافت لینک ورود به کلاس ناموفق بود."
+          lkData.error || data.error || "دریافت لینک ورود به کلاس ناموفق بود."
         );
       }
     } finally {
