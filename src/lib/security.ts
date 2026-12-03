@@ -10,6 +10,7 @@ export interface SessionPayload {
   nationalId: string;
   classId?: string;
   classCode?: string;
+  isSupervisor?: boolean;
   issuedAt: number;
   expiresAt: number;
 }

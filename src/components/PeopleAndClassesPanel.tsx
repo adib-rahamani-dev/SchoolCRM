@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Search,
   Plus,
@@ -9,9 +9,14 @@ import {
   BookOpen,
   UserCheck,
   X,
+  FolderOpen,
+  FileCheck2,
+  Clock,
 } from "lucide-react";
 import type { SchoolClass, StaffMember, Student } from "@/types/crm";
 import type { UserRole } from "@/lib/security";
+import type { StoredExamResult } from "@/lib/db";
+import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 
 interface PeopleAndClassesPanelProps {
   classes: SchoolClass[];
@@ -19,6 +24,7 @@ interface PeopleAndClassesPanelProps {
   students: Student[];
   onAddStaff: (member: StaffMember) => void;
   onAddStudent: (student: Student) => void;
+  onAddClass?: (cls: SchoolClass) => void;
 }
 
 export function PeopleAndClassesPanel({
@@ -27,24 +33,88 @@ export function PeopleAndClassesPanel({
   students,
   onAddStaff,
   onAddStudent,
+  onAddClass,
 }: PeopleAndClassesPanelProps) {
-  const [subTab, setSubTab] = useState<"classes" | "staff" | "students">("classes");
+  const [subTab, setSubTab] = useState<"classes" | "staff" | "students">(
+    "classes"
+  );
   const [searchQuery, setSearchQuery] = useState("");
+  const [classFilter, setClassFilter] = useState("all");
   const [showAddModal, setShowAddModal] = useState(false);
 
-  // New staff/student form state
+  // Dossier / Class Inspection Modals
+  const [dossierStudent, setDossierStudent] = useState<Student | null>(null);
+  const [dossierStaff, setDossierStaff] = useState<StaffMember | null>(null);
+  const [inspectedClass, setInspectedClass] = useState<SchoolClass | null>(
+    null
+  );
+  const [dossierExams, setDossierExams] = useState<StoredExamResult[]>([]);
+  const [dossierAttendance, setDossierAttendance] = useState<
+    LiveAttendanceRecord[]
+  >([]);
+
+  // Add form state
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("teacher");
   const [newRoleTitle, setNewRoleTitle] = useState("دبیر تخصصی");
-  const [newDepartment, setNewDepartment] = useState("گروه علوم پایه");
+  const [newDepartment, setNewDepartment] = useState("دبیران");
   const [newPhone, setNewPhone] = useState("");
   const [newNationalId, setNewNationalId] = useState("");
-  const [newClassId, setNewClassId] = useState(classes[0]?.id || "cls-101");
+  const [newClassId, setNewClassId] = useState(classes[0]?.id || "cls-101a");
+  const [newClassTitle, setNewClassTitle] = useState("");
+  const [newClassGrade, setNewClassGrade] = useState("دهم");
+
+  const openStudentDossier = async (student: Student) => {
+    setDossierStudent(student);
+    try {
+      const [storeRes, attRes] = await Promise.all([
+        fetch("/api/crm/store").then((r) => r.json()),
+        fetch("/api/attendance/live").then((r) => r.json()),
+      ]);
+      if (storeRes.ok) {
+        setDossierExams(
+          (storeRes.examResults || []).filter(
+            (r: StoredExamResult) => r.studentId === student.id
+          )
+        );
+      }
+      if (attRes.ok) {
+        setDossierAttendance(
+          (attRes.records || []).filter(
+            (a: LiveAttendanceRecord) => a.participantId === student.id
+          )
+        );
+      }
+    } catch {
+      // Ignore fetch errors
+    }
+  };
 
   const clean = (str: string) => str.replace(/[<>]/g, "").trim();
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (subTab === "classes") {
+      const code = clean(newClassTitle).toUpperCase();
+      if (!code) return;
+      onAddClass?.({
+        id: `cls-${Date.now()}`,
+        code,
+        title: code,
+        grade: newClassGrade,
+        field: "متوسطه",
+        homeroomTeacher: "دبیر مربوطه",
+        studentCount: 0,
+        capacity: 35,
+        roomNumber: `کلاس ${code}`,
+        avgGpa: 18.5,
+        attendanceRate: 100,
+      });
+      setNewClassTitle("");
+      setShowAddModal(false);
+      return;
+    }
+
     const safeName = clean(newName);
     if (!safeName || safeName.length < 3) return;
 
@@ -54,20 +124,22 @@ export function PeopleAndClassesPanel({
         name: safeName,
         role: newRole,
         roleTitle: clean(newRoleTitle) || "کادر آموزشی",
-        department: clean(newDepartment) || "آموزش",
+        department: clean(newDepartment) || "دبیران",
         phone: clean(newPhone) || "09120000000",
         nationalId: clean(newNationalId) || "0011223344",
         status: "active",
-        assignedClasses: ["۱۰۱ ریاضی و فیزیک"],
+        assignedClasses: ["همه"],
         twoFactorEnabled: true,
       });
     } else if (subTab === "students") {
-      const targetClass = classes.find((c) => c.id === newClassId) || classes[0];
+      const targetClass =
+        classes.find((c) => c.id === newClassId) || classes[0];
+      const nid = clean(newNationalId) || "0459988776";
       onAddStudent({
         id: `std-${Date.now()}`,
-        studentCode: `403${Math.floor(10000 + Math.random() * 89999)}`,
+        studentCode: nid,
         name: safeName,
-        nationalId: clean(newNationalId) || "0459988776",
+        nationalId: nid,
         classId: targetClass.id,
         classCode: targetClass.code,
         className: targetClass.title,
@@ -87,38 +159,53 @@ export function PeopleAndClassesPanel({
     setShowAddModal(false);
   };
 
-  const filteredClasses = classes.filter(
-    (c) =>
-      c.title.includes(searchQuery) ||
-      c.homeroomTeacher.includes(searchQuery) ||
-      c.grade.includes(searchQuery)
+  const filteredClasses = useMemo(
+    () =>
+      classes.filter(
+        (c) =>
+          c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          c.grade.includes(searchQuery)
+      ),
+    [classes, searchQuery]
   );
 
-  const filteredStaff = staff.filter(
-    (s) =>
-      s.name.includes(searchQuery) ||
-      s.roleTitle.includes(searchQuery) ||
-      s.department.includes(searchQuery)
+  const filteredStaff = useMemo(
+    () =>
+      staff.filter(
+        (s) =>
+          s.name.includes(searchQuery) ||
+          s.nationalId.includes(searchQuery) ||
+          s.roleTitle.includes(searchQuery)
+      ),
+    [staff, searchQuery]
   );
 
-  const filteredStudents = students.filter(
-    (st) =>
-      st.name.includes(searchQuery) ||
-      st.studentCode.includes(searchQuery) ||
-      st.className.includes(searchQuery)
+  const filteredStudents = useMemo(
+    () =>
+      students.filter((st) => {
+        const matchesClass =
+          classFilter === "all" || st.classCode === classFilter;
+        const matchesQuery =
+          !searchQuery ||
+          st.name.includes(searchQuery) ||
+          st.nationalId.includes(searchQuery) ||
+          st.classCode.toLowerCase().includes(searchQuery.toLowerCase());
+        return matchesClass && matchesQuery;
+      }),
+    [students, classFilter, searchQuery]
   );
 
   return (
     <div className="space-y-5">
       {/* Sub-navigation & Search */}
-      <div className="bg-white border border-[#E4E2DA] rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="card-clean p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={() => setSubTab("classes")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               subTab === "classes"
-                ? "bg-[#141B24] text-white"
-                : "bg-[#F6F5F1] text-[#5A6577] hover:text-[#141B24]"
+                ? "bg-[#0F766E] text-white"
+                : "bg-[#F4F5F7] text-[#6B7280]"
             }`}
           >
             <BookOpen className="w-4 h-4" />
@@ -126,21 +213,21 @@ export function PeopleAndClassesPanel({
           </button>
           <button
             onClick={() => setSubTab("staff")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               subTab === "staff"
-                ? "bg-[#141B24] text-white"
-                : "bg-[#F6F5F1] text-[#5A6577] hover:text-[#141B24]"
+                ? "bg-[#0F766E] text-white"
+                : "bg-[#F4F5F7] text-[#6B7280]"
             }`}
           >
             <UserCheck className="w-4 h-4" />
-            معلمان و کادر اداری ({staff.length})
+            معلمان و کادر ({staff.length})
           </button>
           <button
             onClick={() => setSubTab("students")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               subTab === "students"
-                ? "bg-[#141B24] text-white"
-                : "bg-[#F6F5F1] text-[#5A6577] hover:text-[#141B24]"
+                ? "bg-[#0F766E] text-white"
+                : "bg-[#F4F5F7] text-[#6B7280]"
             }`}
           >
             <Users className="w-4 h-4" />
@@ -148,122 +235,122 @@ export function PeopleAndClassesPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64">
-            <Search className="w-4 h-4 text-[#5A6577] absolute right-3 top-1/2 -translate-y-1/2" />
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {subTab === "students" && (
+            <select
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
+            >
+              <option value="all">همه کلاس‌ها</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.code}>
+                  کلاس {c.code}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="relative flex-1 sm:w-60">
+            <Search className="w-4 h-4 text-[#6B7280] absolute right-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جستجو در نام، کد یا کلاس..."
-              className="w-full pr-9 pl-3 py-2 text-xs bg-[#F6F5F1] border border-[#E4E2DA] rounded-lg focus:outline-none focus:border-[#0F6E5C]"
+              placeholder="جستجو نام یا کد ملی..."
+              className="w-full pr-9 pl-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
             />
           </div>
-          {subTab !== "classes" && (
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="px-3.5 py-2 rounded-lg bg-[#0F6E5C] hover:bg-[#0B5749] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {subTab === "staff" ? "افزودن کادر/دبیر" : "ثبت‌نام دانش‌آموز"}
-            </button>
-          )}
+
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {subTab === "classes"
+              ? "افزودن کلاس"
+              : subTab === "staff"
+              ? "افزودن دبیر/کادر"
+              : "ثبت‌نام دانش‌آموز"}
+          </button>
         </div>
       </div>
 
       {/* Classes View */}
       {subTab === "classes" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredClasses.map((cls) => (
-            <div
-              key={cls.id}
-              className="bg-white border border-[#E4E2DA] rounded-xl p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-[#141B24]">
-                      {cls.title}
-                    </h3>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#EFEDE6] text-[#5A6577]">
-                      {cls.code}
-                    </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredClasses.map((cls) => {
+            const count = students.filter((s) => s.classCode === cls.code).length;
+            return (
+              <div
+                key={cls.id}
+                className="card-clean p-5 space-y-4 flex flex-col justify-between"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h3 className="text-base font-extrabold">کلاس {cls.title}</h3>
+                    <p className="text-xs text-[#6B7280] mt-1">
+                      پایه {cls.grade} • {cls.roomNumber}
+                    </p>
                   </div>
-                  <p className="text-xs text-[#5A6577] mt-1">
-                    پایه {cls.grade} • رشته {cls.field} • {cls.roomNumber}
-                  </p>
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0F766E]/10 text-[#0F766E] tabular-nums">
+                    {count} دانش‌آموز
+                  </span>
                 </div>
-                <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#0F6E5C]/10 text-[#0F6E5C] tabular-nums">
-                  {cls.studentCount} / {cls.capacity} نفر
-                </span>
-              </div>
 
-              <div className="grid grid-cols-3 gap-3 pt-3 border-t border-[#E4E2DA] text-xs">
-                <div>
-                  <span className="text-[#5A6577] block">دبیر راهنما</span>
-                  <span className="font-semibold text-[#141B24] mt-0.5 block">
-                    {cls.homeroomTeacher}
+                <div className="pt-3 border-t border-[#E8EAEF] flex items-center justify-between text-xs">
+                  <span className="text-[#6B7280] tabular-nums">
+                    حضور: {cls.attendanceRate}%
                   </span>
-                </div>
-                <div>
-                  <span className="text-[#5A6577] block">میانگین معدل</span>
-                  <span className="font-bold text-[#141B24] mt-0.5 block tabular-nums">
-                    {cls.avgGpa}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[#5A6577] block">نرخ حضور</span>
-                  <span className="font-bold text-emerald-700 mt-0.5 block tabular-nums">
-                    {cls.attendanceRate}%
-                  </span>
+                  <button
+                    onClick={() => setInspectedClass(cls)}
+                    className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                    مشاهده لیست کلاس
+                  </button>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
       {/* Staff View */}
       {subTab === "staff" && (
-        <div className="bg-white border border-[#E4E2DA] rounded-xl overflow-x-auto">
+        <div className="card-clean overflow-x-auto">
           <table className="w-full text-right text-xs">
-            <thead className="bg-[#F9F8F5] border-b border-[#E4E2DA] text-[#5A6577]">
+            <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
               <tr>
                 <th className="py-3.5 px-4 font-semibold">نام و نام خانوادگی</th>
-                <th className="py-3.5 px-4 font-semibold">سمت سازمانی</th>
-                <th className="py-3.5 px-4 font-semibold">دپارتمان</th>
-                <th className="py-3.5 px-4 font-semibold">شماره تماس</th>
-                <th className="py-3.5 px-4 font-semibold">تایید دومرحله‌ای</th>
-                <th className="py-3.5 px-4 font-semibold">وضعیت</th>
+                <th className="py-3.5 px-4 font-semibold">کد پرسنلی / کاربری</th>
+                <th className="py-3.5 px-4 font-semibold">سمت / کلاس</th>
+                <th className="py-3.5 px-4 font-semibold">امنیت</th>
+                <th className="py-3.5 px-4 font-semibold">پرونده</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E4E2DA]">
+            <tbody className="divide-y divide-[#E8EAEF]">
               {filteredStaff.map((member) => (
-                <tr key={member.id} className="hover:bg-[#F9F8F5]">
-                  <td className="py-3.5 px-4 font-semibold text-[#141B24]">
-                    {member.name}
+                <tr key={member.id} className="hover:bg-[#F8F9FB]">
+                  <td className="py-3 px-4 font-bold">{member.name}</td>
+                  <td className="py-3 px-4 font-mono text-[#6B7280]" dir="ltr">
+                    {member.nationalId}
                   </td>
-                  <td className="py-3.5 px-4 text-[#5A6577]">{member.roleTitle}</td>
-                  <td className="py-3.5 px-4 text-[#5A6577]">{member.department}</td>
-                  <td className="py-3.5 px-4 font-mono text-[#141B24]" dir="ltr">
-                    {member.phone}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    {member.twoFactorEnabled ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
-                        <Shield className="w-3 h-3" />
-                        فعال (2FA)
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-700 font-medium">
-                        نیازمند فعال‌سازی
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <span className="px-2 py-0.5 rounded bg-[#0F6E5C]/10 text-[#0F6E5C] font-medium">
+                  <td className="py-3 px-4 text-[#6B7280]">{member.roleTitle}</td>
+                  <td className="py-3 px-4">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 font-semibold">
+                      <Shield className="w-3 h-3" />
                       فعال
                     </span>
+                  </td>
+                  <td className="py-3 px-4">
+                    <button
+                      onClick={() => setDossierStaff(member)}
+                      className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                      پرونده
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -274,195 +361,380 @@ export function PeopleAndClassesPanel({
 
       {/* Students View */}
       {subTab === "students" && (
-        <div className="bg-white border border-[#E4E2DA] rounded-xl overflow-x-auto">
+        <div className="card-clean overflow-x-auto">
           <table className="w-full text-right text-xs">
-            <thead className="bg-[#F9F8F5] border-b border-[#E4E2DA] text-[#5A6577]">
+            <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
               <tr>
-                <th className="py-3.5 px-4 font-semibold">کد دانش‌آموزی</th>
+                <th className="py-3.5 px-4 font-semibold">کد ملی (رمز و کاربری)</th>
                 <th className="py-3.5 px-4 font-semibold">نام دانش‌آموز</th>
                 <th className="py-3.5 px-4 font-semibold">کلاس</th>
-                <th className="py-3.5 px-4 font-semibold">معدل کل</th>
-                <th className="py-3.5 px-4 font-semibold">نرخ حضور</th>
-                <th className="py-3.5 px-4 font-semibold">وضعیت شهریه</th>
+                <th className="py-3.5 px-4 font-semibold">معدل</th>
+                <th className="py-3.5 px-4 font-semibold">پرونده</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E4E2DA]">
-              {filteredStudents.map((student) => (
-                <tr key={student.id} className="hover:bg-[#F9F8F5]">
-                  <td className="py-3.5 px-4 font-mono text-[#5A6577]">
-                    {student.studentCode}
+            <tbody className="divide-y divide-[#E8EAEF]">
+              {filteredStudents.slice(0, 100).map((student) => (
+                <tr key={student.id} className="hover:bg-[#F8F9FB]">
+                  <td className="py-3 px-4 font-mono text-[#6B7280]">
+                    {student.nationalId}
                   </td>
-                  <td className="py-3.5 px-4 font-semibold text-[#141B24]">
-                    {student.name}
+                  <td className="py-3 px-4 font-bold">{student.name}</td>
+                  <td className="py-3 px-4 text-[#6B7280]">
+                    {student.classCode}
                   </td>
-                  <td className="py-3.5 px-4 text-[#5A6577]">
-                    {student.className}
-                  </td>
-                  <td className="py-3.5 px-4 font-bold text-[#141B24] tabular-nums">
+                  <td className="py-3 px-4 font-bold text-[#0F766E] tabular-nums">
                     {student.gpa.toFixed(2)}
                   </td>
-                  <td className="py-3.5 px-4 tabular-nums">
-                    {student.attendanceRate}%
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <span
-                      className={`px-2 py-0.5 rounded font-medium ${
-                        student.tuitionStatus === "paid"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : student.tuitionStatus === "partial"
-                          ? "bg-amber-50 text-amber-700"
-                          : "bg-red-50 text-red-700"
-                      }`}
+                  <td className="py-3 px-4">
+                    <button
+                      onClick={() => openStudentDossier(student)}
+                      className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      {student.tuitionStatus === "paid"
-                        ? "تسویه کامل"
-                        : student.tuitionStatus === "partial"
-                        ? `پرداخت ${student.tuitionPaidPercent}%`
-                        : "معوقه"}
-                    </span>
+                      <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                      پرونده
+                    </button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {filteredStudents.length > 100 && (
+            <div className="p-3 text-center text-[11px] text-[#6B7280] border-t border-[#E8EAEF]">
+              نمایش ۱۰۰ مورد از {filteredStudents.length} دانش‌آموز — برای مشاهده دقیق‌تر از فیلتر کلاس یا جستجو استفاده کنید.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Class Roster Modal */}
+      {inspectedClass && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-2xl p-6 space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-base font-extrabold">
+                لیست دانش‌آموزان کلاس {inspectedClass.title} (پایه{" "}
+                {inspectedClass.grade})
+              </h3>
+              <button
+                onClick={() => setInspectedClass(null)}
+                className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto divide-y divide-[#E8EAEF] text-xs">
+              {students
+                .filter((s) => s.classCode === inspectedClass.code)
+                .map((st, idx) => (
+                  <div
+                    key={st.id}
+                    className="py-3 flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="font-bold">
+                        {idx + 1}. {st.name}
+                      </span>
+                      <span className="text-[#6B7280] mr-2 font-mono">
+                        ({st.nationalId})
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setInspectedClass(null);
+                        openStudentDossier(st);
+                      }}
+                      className="px-3 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-semibold cursor-pointer"
+                    >
+                      پرونده
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Student Dossier Modal */}
+      {dossierStudent && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto text-xs">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <div>
+                <h3 className="text-base font-extrabold">
+                  پرونده تحصیلی و انضباطی — {dossierStudent.name}
+                </h3>
+                <p className="text-[#6B7280] mt-0.5">
+                  کلاس {dossierStudent.classCode} • پایه {dossierStudent.grade}
+                </p>
+              </div>
+              <button
+                onClick={() => setDossierStudent(null)}
+                className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF]">
+              <div>
+                <span className="text-[#6B7280] block">کد ملی</span>
+                <span className="font-mono font-bold">
+                  {dossierStudent.nationalId}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#6B7280] block">معدل کل</span>
+                <span className="font-extrabold text-[#0F766E] tabular-nums">
+                  {dossierStudent.gpa.toFixed(2)}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#6B7280] block">حضور</span>
+                <span className="font-bold tabular-nums">
+                  {dossierStudent.attendanceRate}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[#6B7280] block">انضباط</span>
+                <span className="font-bold tabular-nums">
+                  {dossierStudent.disciplineScore}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="font-bold inline-flex items-center gap-1.5">
+                <FileCheck2 className="w-4 h-4 text-[#0F766E]" />
+                سوابق آزمون‌های آنلاین ({dossierExams.length})
+              </h4>
+              {dossierExams.length === 0 ? (
+                <p className="text-[#6B7280]">آزمونی ثبت نشده است.</p>
+              ) : (
+                dossierExams.map((ex) => (
+                  <div
+                    key={ex.id}
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between"
+                  >
+                    <span>{ex.examTitle}</span>
+                    <span className="font-bold text-[#0F766E] tabular-nums">
+                      {ex.earnedPoints} / {ex.totalPoints}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="font-bold inline-flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#0F766E]" />
+                سوابق ورود و خروج کلاس آنلاین ({dossierAttendance.length})
+              </h4>
+              {dossierAttendance.length === 0 ? (
+                <p className="text-[#6B7280]">ترددی ثبت نشده است.</p>
+              ) : (
+                dossierAttendance.map((att) => (
+                  <div
+                    key={att.id}
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between"
+                  >
+                    <span>کلاس {att.roomTitle}</span>
+                    <span className="tabular-nums">
+                      {att.durationSeconds} ثانیه ({att.status})
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Staff Dossier Modal */}
+      {dossierStaff && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-md p-6 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-base font-extrabold">
+                پرونده پرسنلی — {dossierStaff.name}
+              </h3>
+              <button
+                onClick={() => setDossierStaff(null)}
+                className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2.5 p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF]">
+              <div>
+                <span className="text-[#6B7280]">کد پرسنلی / کاربری: </span>
+                <span className="font-mono font-bold">
+                  {dossierStaff.nationalId}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#6B7280]">سمت: </span>
+                <span className="font-bold">{dossierStaff.roleTitle}</span>
+              </div>
+              <div>
+                <span className="text-[#6B7280]">گروه: </span>
+                <span className="font-bold">{dossierStaff.department}</span>
+              </div>
+              <div>
+                <span className="text-[#6B7280]">کلاس‌ها: </span>
+                <span className="font-bold">
+                  {dossierStaff.assignedClasses.join("، ")}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
       {/* Add Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E4E2DA] rounded-xl w-full max-w-md p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E4E2DA] pb-3">
-              <h3 className="text-sm font-bold text-[#141B24]">
-                {subTab === "staff"
-                  ? "افزودن عضو جدید به کادر آموزشی"
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-bold">
+                {subTab === "classes"
+                  ? "افزودن کلاس جدید"
+                  : subTab === "staff"
+                  ? "افزودن عضو جدید به کادر"
                   : "ثبت‌نام دانش‌آموز جدید"}
               </h3>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="text-[#5A6577] hover:text-[#141B24] cursor-pointer"
+                className="text-[#6B7280] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <form onSubmit={handleCreate} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-[#141B24] mb-1">
-                  نام و نام خانوادگی
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg focus:outline-none focus:border-[#0F6E5C]"
-                  placeholder="مثال: استاد بهرام راد"
-                />
-              </div>
-
-              {subTab === "staff" ? (
+              {subTab === "classes" ? (
                 <>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-medium text-[#141B24] mb-1">
-                        سطح دسترسی (RBAC)
-                      </label>
-                      <select
-                        value={newRole}
-                        onChange={(e) => setNewRole(e.target.value as UserRole)}
-                        className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg bg-white"
-                      >
-                        <option value="teacher">دبیر</option>
-                        <option value="deputy">معاون آموزشی</option>
-                        <option value="admin">مدیر کل</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-medium text-[#141B24] mb-1">
-                        عنوان شغلی
-                      </label>
-                      <input
-                        type="text"
-                        value={newRoleTitle}
-                        onChange={(e) => setNewRoleTitle(e.target.value)}
-                        className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg"
-                      />
-                    </div>
-                  </div>
                   <div>
-                    <label className="block font-medium text-[#141B24] mb-1">
-                      دپارتمان / گروه آموزشی
+                    <label className="block font-medium mb-1">
+                      کد یا نام کلاس (مثال: 104)
                     </label>
                     <input
                       type="text"
-                      value={newDepartment}
-                      onChange={(e) => setNewDepartment(e.target.value)}
-                      className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg"
+                      required
+                      value={newClassTitle}
+                      onChange={(e) => setNewClassTitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">پایه</label>
+                    <select
+                      value={newClassGrade}
+                      onChange={(e) => setNewClassGrade(e.target.value)}
+                      className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
+                    >
+                      <option value="دهم">دهم</option>
+                      <option value="یازدهم">یازدهم</option>
+                      <option value="دوازدهم">دوازدهم</option>
+                    </select>
                   </div>
                 </>
               ) : (
-                <div>
-                  <label className="block font-medium text-[#141B24] mb-1">
-                    کلاس تخصیصی
-                  </label>
-                  <select
-                    value={newClassId}
-                    onChange={(e) => setNewClassId(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg bg-white"
-                  >
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <>
+                  <div>
+                    <label className="block font-medium mb-1">
+                      نام و نام خانوادگی
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
+                    />
+                  </div>
+                  {subTab === "staff" ? (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium mb-1">نقش</label>
+                        <select
+                          value={newRole}
+                          onChange={(e) =>
+                            setNewRole(e.target.value as UserRole)
+                          }
+                          className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
+                        >
+                          <option value="teacher">دبیر</option>
+                          <option value="deputy">معاون</option>
+                          <option value="admin">مدیر</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">عنوان</label>
+                        <input
+                          type="text"
+                          value={newRoleTitle}
+                          onChange={(e) => setNewRoleTitle(e.target.value)}
+                          className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block font-medium mb-1">کلاس</label>
+                      <select
+                        value={newClassId}
+                        onChange={(e) => setNewClassId(e.target.value)}
+                        className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl"
+                      >
+                        {classes.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium mb-1">موبایل</label>
+                      <input
+                        type="text"
+                        value={newPhone}
+                        onChange={(e) => setNewPhone(e.target.value)}
+                        className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl font-mono"
+                        dir="ltr"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">
+                        کد ملی / پرسنلی
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newNationalId}
+                        onChange={(e) => setNewNationalId(e.target.value)}
+                        className="w-full px-3 py-2 border border-[#E8EAEF] rounded-xl font-mono"
+                        dir="ltr"
+                      />
+                    </div>
+                  </div>
+                </>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-[#141B24] mb-1">
-                    شماره تماس
-                  </label>
-                  <input
-                    type="text"
-                    value={newPhone}
-                    onChange={(e) => setNewPhone(e.target.value)}
-                    placeholder="0912..."
-                    className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg font-mono"
-                    dir="ltr"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-[#141B24] mb-1">
-                    کد ملی
-                  </label>
-                  <input
-                    type="text"
-                    value={newNationalId}
-                    onChange={(e) => setNewNationalId(e.target.value)}
-                    placeholder="0012345678"
-                    className="w-full px-3 py-2 border border-[#E4E2DA] rounded-lg font-mono"
-                    dir="ltr"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E4E2DA]">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E8EAEF]">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 rounded-lg border border-[#E4E2DA] text-[#5A6577] hover:bg-[#F6F5F1] cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#0F6E5C] text-white font-semibold hover:bg-[#0B5749] cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer"
                 >
-                  ذخیره با اعتبارسنجی
+                  ذخیره
                 </button>
               </div>
             </form>

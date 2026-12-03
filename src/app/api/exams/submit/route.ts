@@ -21,6 +21,15 @@ const submitPayloadSchema = z.object({
     .default({}),
   tabSwitchCount: z.number().int().min(0).max(100).default(0),
   fullscreenExitCount: z.number().int().min(0).max(100).default(0),
+  proctorSnapshots: z
+    .array(
+      z.object({
+        capturedAt: z.string(),
+        dataUrl: z.string().max(400_000),
+      })
+    )
+    .max(12)
+    .default([]),
   durationSeconds: z.number().int().min(0).max(18000).default(0),
 });
 
@@ -93,6 +102,7 @@ export async function POST(request: Request) {
       uploadedFiles,
       tabSwitchCount,
       fullscreenExitCount,
+      proctorSnapshots: parsed.data.proctorSnapshots,
       flaggedForReview,
       gradingStatus: gradingStatus as "auto_graded" | "pending_manual",
       submittedAt,
@@ -112,6 +122,7 @@ export async function POST(request: Request) {
       gradingStatus,
       tabSwitchCount,
       fullscreenExitCount,
+      proctorSnapshots: parsed.data.proctorSnapshots,
       flaggedForReview,
       submittedAt,
     });

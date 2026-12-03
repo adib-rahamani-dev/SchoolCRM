@@ -4,16 +4,35 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Server,
-  ShieldAlert,
   ShieldCheck,
   RefreshCw,
   Video,
   Terminal,
   CheckCircle2,
   AlertTriangle,
+  Cpu,
+  HardDrive,
+  Users,
 } from "lucide-react";
 import type { AuditEvent } from "@/lib/security";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
+
+interface SystemMetrics {
+  cpuCount: number;
+  cpuLoadPercent: number;
+  totalMemMb: number;
+  freeMemMb: number;
+  usedMemPercent: number;
+  procRssMb: number;
+  uptimeMinutes: number;
+}
+
+interface ClassMonitorStat {
+  code: string;
+  grade: string;
+  totalStudents: number;
+  onlineStudents: number;
+}
 
 interface MonitoringPanelProps {
   hamyarRooms: HamyarRoom[];
@@ -32,6 +51,9 @@ export function MonitoringPanel({
 }: MonitoringPanelProps) {
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [hamyarHealthy, setHamyarHealthy] = useState<boolean | null>(null);
+  const [system, setSystem] = useState<SystemMetrics | null>(null);
+  const [classStats, setClassStats] = useState<ClassMonitorStat[]>([]);
+  const [totalOnline, setTotalOnline] = useState(0);
   const [checking, setChecking] = useState(false);
   const [wafResult, setWafResult] = useState<string | null>(null);
 
@@ -39,10 +61,17 @@ export function MonitoringPanel({
     setChecking(true);
     const start = performance.now();
     try {
-      const res = await fetch("/api/hamyar/rooms");
-      const elapsed = Math.round(performance.now() - start);
-      setLatencyMs(elapsed);
-      setHamyarHealthy(res.ok);
+      const [roomsRes, sysRes] = await Promise.all([
+        fetch("/api/hamyar/rooms"),
+        fetch("/api/monitoring/system").then((r) => r.json()),
+      ]);
+      setLatencyMs(Math.round(performance.now() - start));
+      setHamyarHealthy(roomsRes.ok);
+      if (sysRes.ok) {
+        setSystem(sysRes.system);
+        setClassStats(sysRes.classStats || []);
+        setTotalOnline(sysRes.totalOnlineInSchool ?? 0);
+      }
     } catch {
       setHamyarHealthy(false);
     } finally {
@@ -53,15 +82,22 @@ export function MonitoringPanel({
   useEffect(() => {
     let active = true;
     const start = performance.now();
-    fetch("/api/hamyar/rooms")
-      .then((res) => {
+    Promise.all([
+      fetch("/api/hamyar/rooms"),
+      fetch("/api/monitoring/system").then((r) => r.json()),
+    ])
+      .then(([roomsRes, sysRes]) => {
         if (!active) return;
         setLatencyMs(Math.round(performance.now() - start));
-        setHamyarHealthy(res.ok);
+        setHamyarHealthy(roomsRes.ok);
+        if (sysRes.ok) {
+          setSystem(sysRes.system);
+          setClassStats(sysRes.classStats || []);
+          setTotalOnline(sysRes.totalOnlineInSchool ?? 0);
+        }
       })
       .catch(() => {
-        if (!active) return;
-        setHamyarHealthy(false);
+        if (active) setHamyarHealthy(false);
       });
     return () => {
       active = false;
@@ -95,7 +131,7 @@ export function MonitoringPanel({
 
   return (
     <div className="space-y-6">
-      {/* Top Health Strip */}
+      {/* Top Health & System Load Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="card-clean p-5 flex items-center justify-between">
           <div>
@@ -120,11 +156,13 @@ export function MonitoringPanel({
 
         <div className="card-clean p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#6B7280]">کلاس‌های زنده همیار</p>
+            <p className="text-xs text-[#6B7280]">حاضرین کل سر کلاس</p>
             <p className="text-2xl font-extrabold mt-1 tabular-nums">
-              {openRoomsCount} / {hamyarRooms.length}
+              {totalOnline} نفر
             </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">باز / کل کلاس‌ها</p>
+            <p className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+              در {openRoomsCount} از {hamyarRooms.length} کلاس
+            </p>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-rose-500/10 text-rose-600 flex items-center justify-center">
             <Video className="w-5 h-5" />
@@ -133,24 +171,30 @@ export function MonitoringPanel({
 
         <div className="card-clean p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#6B7280]">هشدارهای امنیتی و تقلب</p>
+            <p className="text-xs text-[#6B7280]">فشار RAM و پردازنده</p>
             <p className="text-2xl font-extrabold mt-1 tabular-nums">
-              {criticalEvents.length}
+              {system ? `${system.usedMemPercent}%` : "—"}
             </p>
-            <p className="text-[11px] text-amber-600 mt-1">مورد ثبت‌شده</p>
+            <p className="text-[11px] text-[#6B7280] mt-1 font-mono tabular-nums">
+              {system
+                ? `RSS: ${system.procRssMb}MB • ${system.cpuCount} Cores`
+                : "..."}
+            </p>
           </div>
-          <div className="w-11 h-11 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center">
-            <ShieldAlert className="w-5 h-5" />
+          <div className="w-11 h-11 rounded-2xl bg-blue-500/10 text-blue-600 flex items-center justify-center">
+            <Cpu className="w-5 h-5" />
           </div>
         </div>
 
         <div className="card-clean p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs text-[#6B7280]">وضعیت سپر WAF</p>
+            <p className="text-xs text-[#6B7280]">وضعیت امنیت و هشدارها</p>
             <p className="text-lg font-extrabold text-[#0F766E] mt-1">
-              فعال (۱۲۰ req/m)
+              WAF فعال
             </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">CSP + CSRF + HMAC</p>
+            <p className="text-[11px] text-amber-600 mt-1 tabular-nums">
+              {criticalEvents.length} هشدار ثبت‌شده
+            </p>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-teal-500/10 text-[#0F766E] flex items-center justify-center">
             <ShieldCheck className="w-5 h-5" />
@@ -158,37 +202,75 @@ export function MonitoringPanel({
         </div>
       </div>
 
-      {/* Controls Bar */}
+      {/* Live Class-by-Class Occupancy Grid */}
+      <div className="card-clean p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#0F766E]" />
+            <h3 className="text-sm font-bold">
+              مانیتورینگ لحظه‌ای ۱۲ کلاس مدرسه (نفرات آنلاین سر کلاس)
+            </h3>
+          </div>
+          <button
+            onClick={runHealthCheck}
+            disabled={checking}
+            className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${checking ? "animate-spin" : ""}`}
+            />
+            بروزرسانی مانیتورینگ
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+          {classStats.map((cls) => (
+            <div
+              key={cls.code}
+              className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-1.5"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-extrabold text-sm">{cls.code}</span>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    cls.onlineStudents > 0
+                      ? "bg-emerald-500 animate-pulse"
+                      : "bg-slate-400"
+                  }`}
+                />
+              </div>
+              <div className="text-[#6B7280] tabular-nums">
+                آنلاین:{" "}
+                <strong className="text-[#0F766E]">{cls.onlineStudents}</strong>{" "}
+                / {cls.totalStudents}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Server Load & WAF Controls */}
       <div className="card-clean p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <Activity className="w-5 h-5 text-[#0F766E]" />
+          <HardDrive className="w-5 h-5 text-[#0F766E]" />
           <div>
             <h2 className="text-sm font-bold">
-              مرکز مانیتورینگ زنده و آزمایش نفوذ دفاعی
+              آپتایم سرور: {system ? `${system.uptimeMinutes} دقیقه` : "—"} •
+              فشار پردازنده: {system ? `${system.cpuLoadPercent}%` : "—"}
             </h2>
             <p className="text-xs text-[#6B7280]">
-              پایش زمان پاسخ سرویس همیار، رویدادهای خروج از صفحه آزمون و تست زنده فایروال
+              پایش منابع سرور و آزمایش زنده فایروال برنامه (WAF)
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={runHealthCheck}
-            disabled={checking}
-            className="px-4 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${checking ? "animate-spin" : ""}`} />
-            تست پینگ همیار
-          </button>
-          <button
-            onClick={runWafTest}
-            className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Terminal className="w-3.5 h-3.5" />
-            تست زنده WAF
-          </button>
-        </div>
+        <button
+          onClick={runWafTest}
+          className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Terminal className="w-3.5 h-3.5" />
+          تست زنده WAF
+        </button>
       </div>
 
       {wafResult && (
@@ -201,7 +283,10 @@ export function MonitoringPanel({
       {/* Live Audit Log Feed */}
       <div className="card-clean overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E8EAEF] flex items-center justify-between">
-          <h3 className="text-sm font-bold">گزارش لحظه‌ای رویدادها و مانیتورینگ</h3>
+          <h3 className="text-sm font-bold inline-flex items-center gap-2">
+            <Activity className="w-4 h-4 text-[#0F766E]" />
+            گزارش لحظه‌ای رویدادها
+          </h3>
           <span className="text-xs text-[#6B7280] tabular-nums">
             {auditLogs.length} رویداد
           </span>

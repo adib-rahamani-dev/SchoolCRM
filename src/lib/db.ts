@@ -16,6 +16,7 @@ export interface StoredExamResult {
   uploadedFiles?: Record<string, { fileName: string; sizeKb: number; dataUrl?: string }>;
   tabSwitchCount?: number;
   fullscreenExitCount?: number;
+  proctorSnapshots?: { capturedAt: string; dataUrl: string }[];
   flaggedForReview?: boolean;
   gradingStatus?: "auto_graded" | "pending_manual" | "graded";
   submittedAt: string;

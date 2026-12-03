@@ -75,6 +75,9 @@ export function OnlineExamPanel({
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [fullscreenExitCount, setFullscreenExitCount] = useState(0);
   const [webcamActive, setWebcamActive] = useState(false);
+  const [proctorSnapshots, setProctorSnapshots] = useState<
+    { capturedAt: string; dataUrl: string }[]
+  >([]);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ExamResultSummary | null>(null);
   const [cheatWarning, setCheatWarning] = useState<string | null>(null);
@@ -91,7 +94,7 @@ export function OnlineExamPanel({
   );
   const [newDuration, setNewDuration] = useState(20);
   const [reqFullscreen, setReqFullscreen] = useState(true);
-  const [reqWebcam, setReqWebcam] = useState(false);
+  const [reqWebcam, setReqWebcam] = useState(true);
   const [reqRandomize, setReqRandomize] = useState(true);
   const [maxViolations, setMaxViolations] = useState(3);
   const [draftQuestions, setDraftQuestions] = useState<ExamQuestion[]>([
@@ -193,6 +196,7 @@ export function OnlineExamPanel({
     setSecondsLeft(exam.durationMinutes * 60);
     setTabSwitchCount(0);
     setFullscreenExitCount(0);
+    setProctorSnapshots([]);
     setResult(null);
 
     onAuditLog(
@@ -218,6 +222,7 @@ export function OnlineExamPanel({
           uploadedFiles,
           tabSwitchCount,
           fullscreenExitCount,
+          proctorSnapshots,
           durationSeconds: activeExam.durationMinutes * 60 - secondsLeft,
         }),
       });
@@ -251,6 +256,7 @@ export function OnlineExamPanel({
     uploadedFiles,
     tabSwitchCount,
     fullscreenExitCount,
+    proctorSnapshots,
     secondsLeft,
     stopProctorMedia,
     loadExamsAndResults,
@@ -310,6 +316,41 @@ export function OnlineExamPanel({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [activeExam, result, onAuditLog]);
+
+  // Random-interval Webcam Snapshot Capture while exam is active
+  useEffect(() => {
+    if (!activeExam || result || !webcamActive) return;
+    let timeoutId: ReturnType<typeof setTimeout>;
+
+    const scheduleNextSnapshot = () => {
+      const delayMs = 15_000 + Math.floor(Math.random() * 15_000);
+      timeoutId = setTimeout(() => {
+        const video = videoRef.current;
+        if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+          const canvas = document.createElement("canvas");
+          canvas.width = 240;
+          canvas.height = 180;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.5);
+            const capturedAt = new Intl.DateTimeFormat("fa-IR", {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            }).format(new Date());
+            setProctorSnapshots((prev) =>
+              prev.length < 10 ? [...prev, { capturedAt, dataUrl }] : prev
+            );
+          }
+        }
+        scheduleNextSnapshot();
+      }, delayMs);
+    };
+
+    scheduleNextSnapshot();
+    return () => clearTimeout(timeoutId);
+  }, [activeExam, result, webcamActive]);
 
   // Countdown Timer + Auto-Submit
   useEffect(() => {
@@ -465,7 +506,7 @@ export function OnlineExamPanel({
                   className="w-9 h-7 rounded object-cover"
                 />
                 <span className="text-[11px] text-emerald-300 font-semibold">
-                  نظارت وب‌کم فعال
+                  دوربین و میکروفون فعال ({proctorSnapshots.length} عکس)
                 </span>
               </div>
             )}
@@ -1108,6 +1149,32 @@ export function OnlineExamPanel({
                       )}
                     </div>
                   ))}
+
+                {res.proctorSnapshots && res.proctorSnapshots.length > 0 && (
+                  <div className="space-y-2">
+                    <span className="font-bold block text-[#6B7280]">
+                      تصاویر تصادفی دوربین حین آزمون ({res.proctorSnapshots.length}):
+                    </span>
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {res.proctorSnapshots.map((snap, i) => (
+                        <div
+                          key={i}
+                          className="shrink-0 rounded-xl overflow-hidden border border-[#E8EAEF] bg-[#F8F9FB] text-center"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={snap.dataUrl}
+                            alt={`Snapshot ${i + 1}`}
+                            className="w-24 h-18 object-cover"
+                          />
+                          <span className="block text-[10px] py-0.5 font-mono text-[#6B7280]">
+                            {snap.capturedAt}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2 pt-2">
                   <input

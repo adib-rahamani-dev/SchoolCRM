@@ -83,6 +83,8 @@ export const ONLINE_EXAMS: OnlineExam[] = [
     status: "active",
     antiCheatStrict: true,
     randomizeQuestions: true,
+    requireFullscreen: true,
+    requireWebcam: true,
     participantsCount: 2,
     questions: [
       { id: "q-1", prompt: "اگر دامنه تابع f(x) = √(x - 3) را در نظر بگیریم، کوچک‌ترین مقدار ممکن برای x کدام است؟", options: ["۰", "۳", "-۳", "۱"], correctIndex: 1, points: 5 },
@@ -104,6 +106,8 @@ export const ONLINE_EXAMS: OnlineExam[] = [
     status: "active",
     antiCheatStrict: true,
     randomizeQuestions: true,
+    requireFullscreen: true,
+    requireWebcam: true,
     participantsCount: 2,
     questions: [
       { id: "q-101", prompt: "مقدار sin(30°) برابر با کدام گزینه است؟", options: ["۱", "۱/۲", "√3 / 2", "۰"], correctIndex: 1, points: 10 },

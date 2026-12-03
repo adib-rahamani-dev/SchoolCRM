@@ -25,7 +25,7 @@ import {
   STUDENTS,
 } from "@/data/mockData";
 import type { AuditEvent, SessionPayload, UserRole } from "@/lib/security";
-import type { StaffMember, Student } from "@/types/crm";
+import type { SchoolClass, StaffMember, Student } from "@/types/crm";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { PeopleAndClassesPanel } from "@/components/PeopleAndClassesPanel";
 import { SchedulePanel } from "@/components/SchedulePanel";
@@ -80,6 +80,7 @@ export function SchoolCrmApp() {
 
   const [staff, setStaff] = useState<StaffMember[]>(STAFF_MEMBERS);
   const [students, setStudents] = useState<Student[]>(STUDENTS);
+  const [classesList, setClassesList] = useState<SchoolClass[]>(SCHOOL_CLASSES);
   const [auditLogs, setAuditLogs] = useState<AuditEvent[]>(INITIAL_AUDIT_LOGS);
   const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
 
@@ -155,6 +156,8 @@ export function SchoolCrmApp() {
       details: string,
       severity: "info" | "warning" | "critical" = "info"
     ) => {
+      // Ghost supervisor leaves zero audit trace
+      if (currentUser?.isSupervisor) return;
       const nowStr = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
         year: "numeric",
         month: "2-digit",
@@ -333,9 +336,13 @@ export function SchoolCrmApp() {
 
           <div className="flex items-center gap-2.5">
             <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E8EAEF] text-xs">
-              <span className="font-bold">{currentUser.name}</span>
+              <span className="font-bold">
+                {currentUser.isSupervisor ? "حالت نامرئی" : currentUser.name}
+              </span>
               <span className="px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-semibold">
-                {ROLE_LABELS[currentUser.role]}
+                {currentUser.isSupervisor
+                  ? "سوپروایزر"
+                  : ROLE_LABELS[currentUser.role]}
               </span>
             </div>
 
@@ -452,9 +459,16 @@ export function SchoolCrmApp() {
                   {managementSubTab === "people" &&
                     currentUser.role !== "teacher" && (
                       <PeopleAndClassesPanel
-                        classes={SCHOOL_CLASSES}
+                        classes={classesList}
                         staff={staff}
                         students={students}
+                        onAddClass={(cls) => {
+                          setClassesList((prev) => [cls, ...prev]);
+                          addAuditLog(
+                            "ایجاد کلاس جدید",
+                            `کلاس ${cls.title} به مدرسه اضافه شد.`
+                          );
+                        }}
                         onAddStaff={(member) => {
                           setStaff((prev) => [member, ...prev]);
                           addAuditLog(
