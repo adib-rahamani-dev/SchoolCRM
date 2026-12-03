@@ -76,7 +76,11 @@ export function StudentPortal({
           <ArrowRight className="w-4 h-4" />
           بازگشت
         </button>
-        <OnlineExamPanel exams={exams} onAuditLog={onAuditLog} />
+        <OnlineExamPanel
+          exams={exams}
+          studentId={student.id}
+          onAuditLog={onAuditLog}
+        />
       </div>
     );
   }

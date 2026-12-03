@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { ONLINE_EXAMS } from "@/data/mockData";
+import { readSchoolDb, writeSchoolDb } from "@/lib/db";
 import { examSubmissionSchema } from "@/lib/security";
 
 export async function POST(request: Request) {
@@ -32,6 +33,23 @@ export async function POST(request: Request) {
     }
 
     const flaggedForReview = exam.antiCheatStrict && tabSwitchCount >= 3;
+    const submittedAt = new Date().toISOString();
+
+    const db = await readSchoolDb();
+    db.examResults = [
+      {
+        id: `res-${Date.now()}`,
+        examId: exam.id,
+        examTitle: exam.title,
+        subject: exam.subject,
+        studentId: parsed.data.studentId,
+        earnedPoints,
+        totalPoints: exam.totalPoints,
+        submittedAt,
+      },
+      ...db.examResults,
+    ].slice(0, 500);
+    await writeSchoolDb(db);
 
     return NextResponse.json({
       ok: true,
@@ -43,7 +61,7 @@ export async function POST(request: Request) {
       tabSwitchCount,
       durationSeconds,
       flaggedForReview,
-      submittedAt: new Date().toISOString(),
+      submittedAt,
     });
   } catch {
     return NextResponse.json(

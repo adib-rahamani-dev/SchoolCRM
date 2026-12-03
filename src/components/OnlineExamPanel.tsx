@@ -14,6 +14,7 @@ import type { OnlineExam } from "@/types/crm";
 
 interface OnlineExamPanelProps {
   exams: OnlineExam[];
+  studentId?: string;
   onAuditLog: (
     action: string,
     details: string,
@@ -30,7 +31,11 @@ interface ExamResult {
   flaggedForReview: boolean;
 }
 
-export function OnlineExamPanel({ exams, onAuditLog }: OnlineExamPanelProps) {
+export function OnlineExamPanel({
+  exams,
+  studentId = "std-1",
+  onAuditLog,
+}: OnlineExamPanelProps) {
   const [activeExam, setActiveExam] = useState<OnlineExam | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -92,7 +97,7 @@ export function OnlineExamPanel({ exams, onAuditLog }: OnlineExamPanelProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           examId: activeExam.id,
-          studentId: "std-1",
+          studentId,
           answers,
           tabSwitchCount,
           durationSeconds: activeExam.durationMinutes * 60 - secondsLeft,

@@ -13,9 +13,11 @@ import {
   Download,
   WifiOff,
   UserX,
+  BellRing,
 } from "lucide-react";
 import type { AttendanceStatus, SchoolClass, Student } from "@/types/crm";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
+import type { ParentAlertRecord } from "@/lib/db";
 
 interface AttendancePanelProps {
   classes: SchoolClass[];
@@ -50,6 +52,9 @@ export function AttendancePanel({
 
   const [liveRecords, setLiveRecords] = useState<LiveAttendanceRecord[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [minDurationMinutes, setMinDurationMinutes] = useState<number>(30);
+  const [parentAlerts, setParentAlerts] = useState<ParentAlertRecord[]>([]);
+  const [alertNotice, setAlertNotice] = useState<string | null>(null);
 
   const loadLiveRecords = useCallback(async () => {
     setLoadingLogs(true);
@@ -66,18 +71,47 @@ export function AttendancePanel({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/attendance/live")
-      .then((r) => r.json())
-      .then((d) => {
-        if (active && d.ok) {
-          setLiveRecords(d.records || []);
-        }
+    Promise.all([
+      fetch("/api/attendance/live").then((r) => r.json()),
+      fetch("/api/crm/store").then((r) => r.json()),
+    ])
+      .then(([attData, storeData]) => {
+        if (!active) return;
+        if (attData.ok) setLiveRecords(attData.records || []);
+        if (storeData.ok) setParentAlerts(storeData.parentAlerts || []);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  const handleSendParentAlert = async (
+    studentName: string,
+    studentId: string,
+    reason: string
+  ) => {
+    const target = students.find(
+      (s) => s.id === studentId || s.name === studentName
+    );
+    const parentPhone = target?.parentPhone || "09120000000";
+    const res = await fetch("/api/crm/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        studentId,
+        studentName,
+        parentPhone,
+        reason,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      setParentAlerts((prev) => [data.alert, ...prev]);
+      setAlertNotice(`هشدار برای ولی «${studentName}» (${parentPhone}) ثبت شد.`);
+      onAuditLog("ارسال هشدار به ولی", `${studentName}: ${reason}`);
+    }
+  };
 
   const filteredLiveRecords = useMemo(() => {
     if (logClassFilter === "all") return liveRecords;
@@ -244,6 +278,18 @@ export function AttendancePanel({
 
         {viewMode === "online-logs" && (
           <div className="flex items-center gap-2 flex-wrap">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] bg-[#F8F9FB] border border-[#E8EAEF] px-3 py-1.5 rounded-xl">
+              <span>حداقل حضور (دقیقه):</span>
+              <input
+                type="number"
+                min={1}
+                max={180}
+                value={minDurationMinutes}
+                onChange={(e) => setMinDurationMinutes(Number(e.target.value))}
+                className="w-12 bg-transparent font-bold text-[#111827] text-center focus:outline-none tabular-nums"
+              />
+            </label>
+
             <select
               value={logClassFilter}
               onChange={(e) => setLogClassFilter(e.target.value)}
@@ -314,6 +360,12 @@ export function AttendancePanel({
             </div>
           </div>
 
+          {alertNotice && (
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 text-xs font-semibold">
+              {alertNotice}
+            </div>
+          )}
+
           <div className="card-clean overflow-hidden">
             <div className="px-5 py-4 border-b border-[#E8EAEF]">
               <h2 className="text-sm font-bold">
@@ -361,21 +413,49 @@ export function AttendancePanel({
                           {formatDurationFa(rec.durationSeconds, rec.status)}
                         </td>
                         <td className="py-3.5 px-4">
-                          <span
-                            className={`px-2.5 py-1 rounded-full font-semibold ${
-                              rec.status === "in_class"
-                                ? "bg-emerald-500/10 text-emerald-600"
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`px-2.5 py-1 rounded-full font-semibold ${
+                                rec.status === "in_class"
+                                  ? "bg-emerald-500/10 text-emerald-600"
+                                  : rec.status === "offline"
+                                  ? "bg-amber-500/10 text-amber-600"
+                                  : rec.durationSeconds <
+                                    minDurationMinutes * 60
+                                  ? "bg-rose-500/10 text-rose-600"
+                                  : "bg-[#F4F5F7] text-[#6B7280]"
+                              }`}
+                            >
+                              {rec.status === "in_class"
+                                ? "آنلاین"
                                 : rec.status === "offline"
-                                ? "bg-amber-500/10 text-amber-600"
-                                : "bg-[#F4F5F7] text-[#6B7280]"
-                            }`}
-                          >
-                            {rec.status === "in_class"
-                              ? "آنلاین"
-                              : rec.status === "offline"
-                              ? "آفلاین / قطع‌شده"
-                              : "خروج ثبت‌شده"}
-                          </span>
+                                ? "آفلاین / قطع‌شده"
+                                : rec.durationSeconds <
+                                  minDurationMinutes * 60
+                                ? "حضور ناقص"
+                                : "حاضر کامل"}
+                            </span>
+                            {(rec.status === "offline" ||
+                              (rec.status === "completed" &&
+                                rec.durationSeconds <
+                                  minDurationMinutes * 60)) && (
+                              <button
+                                onClick={() =>
+                                  handleSendParentAlert(
+                                    rec.participantName,
+                                    rec.participantId,
+                                    `حضور ناقص در کلاس ${rec.roomTitle} (${Math.round(
+                                      rec.durationSeconds / 60
+                                    )} دقیقه)`
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <BellRing className="w-3 h-3" />
+                                اطلاع به ولی
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -404,8 +484,48 @@ export function AttendancePanel({
                         کد ملی: {st.nationalId}
                       </span>
                     </div>
-                    <span className="px-2 py-0.5 rounded-md bg-white border border-[#E8EAEF] font-semibold">
-                      {st.classCode}
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-[#E8EAEF] font-semibold">
+                        {st.classCode}
+                      </span>
+                      <button
+                        onClick={() =>
+                          handleSendParentAlert(
+                            st.name,
+                            st.id,
+                            `غیبت در کلاس آنلاین ${st.classCode}`
+                          )
+                        }
+                        className="p-1.5 rounded-lg bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 cursor-pointer"
+                        title="ارسال هشدار غیبت به ولی"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* Sent Parent Alerts Feed */}
+          {parentAlerts.length > 0 && (
+            <div className="card-clean p-5 space-y-3">
+              <h3 className="text-sm font-bold inline-flex items-center gap-1.5">
+                <BellRing className="w-4 h-4 text-amber-600" />
+                هشدارهای ثبت‌شده برای والدین ({parentAlerts.length})
+              </h3>
+              <div className="space-y-2 text-xs">
+                {parentAlerts.slice(0, 5).map((alt) => (
+                  <div
+                    key={alt.id}
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <span className="font-bold">{alt.studentName}</span>
+                      <span className="text-[#6B7280] mr-2">({alt.reason})</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#6B7280]">
+                      {alt.parentPhone}
                     </span>
                   </div>
                 ))}
@@ -597,6 +717,31 @@ export function AttendancePanel({
               </tbody>
             </table>
           </div>
+          {/* Sent Parent Alerts Feed */}
+          {parentAlerts.length > 0 && (
+            <div className="card-clean p-5 space-y-3">
+              <h3 className="text-sm font-bold inline-flex items-center gap-1.5">
+                <BellRing className="w-4 h-4 text-amber-600" />
+                هشدارهای ثبت‌شده برای والدین ({parentAlerts.length})
+              </h3>
+              <div className="space-y-2 text-xs">
+                {parentAlerts.slice(0, 5).map((alt) => (
+                  <div
+                    key={alt.id}
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <span className="font-bold">{alt.studentName}</span>
+                      <span className="text-[#6B7280] mr-2">({alt.reason})</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#6B7280]">
+                      {alt.parentPhone}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

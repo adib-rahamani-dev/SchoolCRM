@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Award, Printer, Trophy, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Award, Printer, Trophy, X, FileCheck2 } from "lucide-react";
 import { SAMPLE_SUBJECT_GRADES } from "@/data/mockData";
 import type { Student } from "@/types/crm";
+import type { StoredExamResult } from "@/lib/db";
 
 interface ReportCardPanelProps {
   students: Student[];
@@ -12,6 +13,22 @@ interface ReportCardPanelProps {
 export function ReportCardPanel({ students }: ReportCardPanelProps) {
   const [gradeFilter, setGradeFilter] = useState<string>("all");
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [examResults, setExamResults] = useState<StoredExamResult[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/crm/store")
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d.ok) {
+          setExamResults(d.examResults || []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const rankedStudents = useMemo(() => {
     const filtered =
@@ -217,6 +234,31 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
                 مهر و امضای مدیریت مجتمع: دکتر سهراب مرادی
               </div>
             </div>
+
+            {examResults.filter((r) => r.studentId === selectedStudent.id)
+              .length > 0 && (
+              <div className="p-3.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2 text-xs">
+                <div className="font-bold inline-flex items-center gap-1.5 text-[#0F766E]">
+                  <FileCheck2 className="w-4 h-4" />
+                  نمرات ثبت‌شده از آزمون‌های آنلاین
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {examResults
+                    .filter((r) => r.studentId === selectedStudent.id)
+                    .map((res) => (
+                      <div
+                        key={res.id}
+                        className="p-2.5 rounded-lg bg-white border border-[#E8EAEF] flex items-center justify-between"
+                      >
+                        <span className="font-semibold">{res.examTitle}</span>
+                        <span className="font-extrabold text-[#0F766E] tabular-nums">
+                          {res.earnedPoints} / {res.totalPoints}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
