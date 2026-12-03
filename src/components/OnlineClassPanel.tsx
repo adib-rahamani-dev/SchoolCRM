@@ -293,7 +293,28 @@ export function OnlineClassPanel({
     setJoiningId(room.id);
     setErrorMsg(null);
     try {
-      // Try 100% Native LiveKit Token first (stable, no iframe crash)
+      // Use full Hamyar Classroom via Embed
+      const res = await fetch("/api/hamyar/embed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomId: room.id,
+          participantName,
+          externalUserId,
+          role,
+          ttlSeconds: 1200,
+        }),
+      });
+      const data = await res.json();
+      const url = data.embed?.embedUrl || data.embed?.url;
+      if (res.ok && url) {
+        setEmbedUrl(url);
+        setLivekitSession(null);
+        setActiveRoomId(room.id);
+        return;
+      }
+
+      // Fallback to native LiveKit Token if embed isn't available
       const lkRes = await fetch("/api/hamyar/livekit-token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -313,30 +334,9 @@ export function OnlineClassPanel({
         });
         setEmbedUrl(null);
         setActiveRoomId(room.id);
-        return;
-      }
-
-      // Fallback to iframe embed if livekit-token isn't available
-      const res = await fetch("/api/hamyar/embed", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          roomId: room.id,
-          participantName,
-          externalUserId,
-          role,
-          ttlSeconds: 1200,
-        }),
-      });
-      const data = await res.json();
-      const url = data.embed?.embedUrl || data.embed?.url;
-      if (res.ok && url) {
-        setEmbedUrl(url);
-        setLivekitSession(null);
-        setActiveRoomId(room.id);
       } else {
         setErrorMsg(
-          lkData.error || data.error || "دریافت لینک ورود به کلاس ناموفق بود."
+          data.error || lkData.error || "دریافت لینک ورود به کلاس ناموفق بود."
         );
       }
     } finally {
