@@ -31,10 +31,20 @@ export interface ParentAlertRecord {
   sentAt: string;
 }
 
+export interface AnnouncementRecord {
+  id: string;
+  title: string;
+  body: string;
+  targetClass: string;
+  author: string;
+  createdAt: string;
+}
+
 interface SchoolDbData {
   customExams: OnlineExam[];
   examResults: StoredExamResult[];
   parentAlerts: ParentAlertRecord[];
+  announcements: AnnouncementRecord[];
 }
 
 const DATA_DIR = path.join(process.cwd(), ".data");
@@ -48,9 +58,17 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
       examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
       parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
+      announcements: Array.isArray(parsed.announcements)
+        ? parsed.announcements
+        : [],
     };
   } catch {
-    return { customExams: [], examResults: [], parentAlerts: [] };
+    return {
+      customExams: [],
+      examResults: [],
+      parentAlerts: [],
+      announcements: [],
+    };
   }
 }
 

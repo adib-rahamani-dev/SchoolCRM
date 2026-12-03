@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   Users,
   Video,
@@ -10,6 +10,8 @@ import {
   Radio,
   ShieldCheck,
   Plus,
+  Megaphone,
+  Send,
 } from "lucide-react";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { OnlineExam, SchoolClass, Student } from "@/types/crm";
@@ -35,6 +37,33 @@ export function OverviewPanel({
     classes.reduce((sum, c) => sum + c.attendanceRate, 0) /
     Math.max(classes.length, 1)
   ).toFixed(0);
+
+  const [annTitle, setAnnTitle] = useState("");
+  const [annBody, setAnnBody] = useState("");
+  const [annTarget, setAnnTarget] = useState("all");
+  const [annSentMsg, setAnnSentMsg] = useState<string | null>(null);
+
+  const handlePublishAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annBody.trim()) return;
+    const res = await fetch("/api/crm/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "announcement",
+        title: annTitle.trim(),
+        body: annBody.trim(),
+        targetClass: annTarget,
+        author: "مدیریت / دبیر",
+      }),
+    });
+    if (res.ok) {
+      setAnnTitle("");
+      setAnnBody("");
+      setAnnSentMsg("اطلاعیه در تابلوی همه دانش‌آموزان هدف منتشر شد.");
+      setTimeout(() => setAnnSentMsg(null), 3000);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -214,6 +243,61 @@ export function OverviewPanel({
           </div>
         </div>
       </div>
+
+      {/* Publish Announcement Card */}
+      <form
+        onSubmit={handlePublishAnnouncement}
+        className="card-clean p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold inline-flex items-center gap-2">
+            <Megaphone className="w-4 h-4 text-[#0F766E]" />
+            ارسال اطلاعیه به تابلوی اعلانات دانش‌آموزان
+          </h2>
+          {annSentMsg && (
+            <span className="text-xs font-semibold text-emerald-600">
+              {annSentMsg}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+          <input
+            type="text"
+            value={annTitle}
+            onChange={(e) => setAnnTitle(e.target.value)}
+            placeholder="عنوان اطلاعیه..."
+            className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
+          />
+          <select
+            value={annTarget}
+            onChange={(e) => setAnnTarget(e.target.value)}
+            className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
+          >
+            <option value="all">همه دانش‌آموزان مدرسه</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.code}>
+                فقط کلاس {c.code}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={annBody}
+            onChange={(e) => setAnnBody(e.target.value)}
+            placeholder="متن پیام یا اطلاعیه..."
+            className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
+          />
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+            انتشار اطلاعیه
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

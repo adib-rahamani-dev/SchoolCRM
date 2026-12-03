@@ -34,6 +34,10 @@ export function AttendancePanel({
     "online-logs"
   );
   const [logClassFilter, setLogClassFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "in_class" | "offline" | "incomplete" | "complete"
+  >("all");
+  const [searchName, setSearchName] = useState("");
   const [selectedClassId, setSelectedClassId] = useState(
     classes[0]?.id || "cls-101a"
   );
@@ -114,11 +118,26 @@ export function AttendancePanel({
   };
 
   const filteredLiveRecords = useMemo(() => {
-    if (logClassFilter === "all") return liveRecords;
-    return liveRecords.filter((r) =>
-      r.roomTitle.toLowerCase().includes(logClassFilter.toLowerCase())
-    );
-  }, [liveRecords, logClassFilter]);
+    return liveRecords.filter((r) => {
+      const matchesClass =
+        logClassFilter === "all" ||
+        r.roomTitle.toLowerCase().includes(logClassFilter.toLowerCase());
+      const matchesName =
+        !searchName.trim() || r.participantName.includes(searchName.trim());
+      const isIncomplete =
+        r.status === "completed" &&
+        r.durationSeconds < minDurationMinutes * 60;
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "in_class" && r.status === "in_class") ||
+        (statusFilter === "offline" && r.status === "offline") ||
+        (statusFilter === "incomplete" && isIncomplete) ||
+        (statusFilter === "complete" &&
+          r.status === "completed" &&
+          !isIncomplete);
+      return matchesClass && matchesName && matchesStatus;
+    });
+  }, [liveRecords, logClassFilter, searchName, statusFilter, minDurationMinutes]);
 
   const absentStudents = useMemo(() => {
     const targetStudents =
@@ -131,6 +150,31 @@ export function AttendancePanel({
     );
     return targetStudents.filter((s) => !presentIds.has(s.id));
   }, [students, logClassFilter, filteredLiveRecords]);
+
+  const handleBulkAlertAbsent = async () => {
+    if (absentStudents.length === 0) return;
+    const targets = absentStudents.slice(0, 15);
+    await Promise.all(
+      targets.map((st) =>
+        fetch("/api/crm/store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "alert",
+            studentId: st.id,
+            studentName: st.name,
+            parentPhone: st.parentPhone,
+            reason: `غیبت در کلاس آنلاین ${st.classCode}`,
+          }),
+        })
+      )
+    );
+    const storeRes = await fetch("/api/crm/store").then((r) => r.json());
+    if (storeRes.ok) setParentAlerts(storeRes.parentAlerts || []);
+    setAlertNotice(
+      `هشدار غیبت برای ${targets.length} دانش‌آموز غایب ثبت شد.`
+    );
+  };
 
   const onlineCount = filteredLiveRecords.filter(
     (r) => r.status === "in_class"
@@ -327,6 +371,69 @@ export function AttendancePanel({
       {/* Live Online Entry/Exit, Offline & Absent Report */}
       {viewMode === "online-logs" && (
         <>
+          {/* 12-Class Quick Selector Chips */}
+          <div className="card-clean p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                onClick={() => setLogClassFilter("all")}
+                className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer ${
+                  logClassFilter === "all"
+                    ? "bg-[#0F766E] text-white"
+                    : "bg-[#F4F5F7] text-[#6B7280]"
+                }`}
+              >
+                همه کلاس‌ها
+              </button>
+              {classes.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setLogClassFilter(c.code)}
+                  className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer ${
+                    logClassFilter === c.code
+                      ? "bg-[#0F766E] text-white"
+                      : "bg-[#F4F5F7] text-[#6B7280]"
+                  }`}
+                >
+                  {c.code}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8EAEF] text-xs">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: "all", label: "همه وضعیت‌ها" },
+                    { id: "in_class", label: "آنلاین" },
+                    { id: "offline", label: "آفلاین" },
+                    { id: "incomplete", label: "حضور ناقص" },
+                    { id: "complete", label: "حاضر کامل" },
+                  ] as const
+                ).map((st) => (
+                  <button
+                    key={st.id}
+                    onClick={() => setStatusFilter(st.id)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                      statusFilter === st.id
+                        ? "bg-[#111827] text-white"
+                        : "bg-[#F8F9FB] text-[#6B7280]"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                value={searchName}
+                onChange={(e) => setSearchName(e.target.value)}
+                placeholder="جستجوی نام دانش‌آموز..."
+                className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] text-xs w-48"
+              />
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="card-clean p-4 flex items-center justify-between">
               <span className="text-[#6B7280]">حاضر در کلاس</span>
@@ -468,10 +575,19 @@ export function AttendancePanel({
           {/* Absent Students List */}
           {absentStudents.length > 0 && (
             <div className="card-clean p-5 space-y-3">
-              <h3 className="text-sm font-bold text-rose-600 inline-flex items-center gap-1.5">
-                <UserX className="w-4 h-4" />
-                لیست غائبین ({absentStudents.length} نفر)
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-rose-600 inline-flex items-center gap-1.5">
+                  <UserX className="w-4 h-4" />
+                  لیست غائبین ({absentStudents.length} نفر)
+                </h3>
+                <button
+                  onClick={handleBulkAlertAbsent}
+                  className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  هشدار گروهی به غائبین
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
                 {absentStudents.map((st) => (
                   <div
