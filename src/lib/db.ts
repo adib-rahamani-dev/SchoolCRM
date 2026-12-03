@@ -88,7 +88,9 @@ const DEFAULT_SUBJECTS: SubjectDefinition[] = [
   { id: "sub-5", title: "زبان انگلیسی", code: "ENG-1", coefficient: 2, grade: "همه پایه‌ها", teacherName: "محمد طاهرخاني(زبان)" },
 ];
 
-const DATA_DIR = path.join(process.cwd(), ".data");
+const DATA_DIR = process.env.VERCEL
+  ? "/tmp/schoolcrm-data"
+  : path.join(process.cwd(), ".data");
 const DB_FILE = path.join(DATA_DIR, "school-db.json");
 
 export async function readSchoolDb(): Promise<SchoolDbData> {

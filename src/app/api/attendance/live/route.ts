@@ -17,7 +17,9 @@ export interface LiveAttendanceRecord {
   status: "in_class" | "completed" | "offline";
 }
 
-const DATA_DIR = path.join(process.cwd(), ".data");
+const DATA_DIR = process.env.VERCEL
+  ? "/tmp/schoolcrm-data"
+  : path.join(process.cwd(), ".data");
 const DATA_FILE = path.join(DATA_DIR, "live-attendance.json");
 const OFFLINE_THRESHOLD_MS = 45_000;
 

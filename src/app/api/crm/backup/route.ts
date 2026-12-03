@@ -21,8 +21,11 @@ export async function GET(request: Request) {
   const db = await readSchoolDb();
   let liveAttendance: unknown[] = [];
   try {
+    const dataDir = process.env.VERCEL
+      ? "/tmp/schoolcrm-data"
+      : path.join(process.cwd(), ".data");
     const raw = await fs.readFile(
-      path.join(process.cwd(), ".data", "live-attendance.json"),
+      path.join(dataDir, "live-attendance.json"),
       "utf8"
     );
     liveAttendance = JSON.parse(raw);
