@@ -32,7 +32,7 @@ function applySecurityHeaders(response: NextResponse): NextResponse {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    "connect-src 'self' wss: https:",
     "frame-src 'self' https://class.redt.pro",
     "frame-ancestors 'none'",
     "base-uri 'self'",

@@ -23,6 +23,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { CustomClassroomFrame } from "@/components/CustomClassroomFrame";
+import { LiveKitClassroom } from "@/components/LiveKitClassroom";
 
 export interface HamyarRoom {
   id: string;
@@ -107,8 +108,12 @@ export function OnlineClassPanel({
   const [memberPhone, setMemberPhone] = useState("");
   const [provisioning, setProvisioning] = useState(false);
 
-  // Active Classroom Embed
+  // Active Classroom (LiveKit Native OR Embed Iframe fallback)
   const [embedUrl, setEmbedUrl] = useState<string | null>(null);
+  const [livekitSession, setLivekitSession] = useState<{
+    url: string;
+    token: string;
+  } | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [patchingId, setPatchingId] = useState<string | null>(null);
@@ -288,6 +293,30 @@ export function OnlineClassPanel({
     setJoiningId(room.id);
     setErrorMsg(null);
     try {
+      // Try 100% Native LiveKit Token first (no iframe)
+      const lkRes = await fetch("/api/hamyar/livekit-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomId: room.id,
+          participantName,
+          externalUserId,
+          role,
+          ttlSeconds: 1200,
+        }),
+      });
+      const lkData = await lkRes.json();
+      if (lkRes.ok && lkData.ok && lkData.livekitUrl && lkData.livekitToken) {
+        setLivekitSession({
+          url: lkData.livekitUrl,
+          token: lkData.livekitToken,
+        });
+        setEmbedUrl(null);
+        setActiveRoomId(room.id);
+        return;
+      }
+
+      // Fallback to iframe embed if livekit-token isn't available yet
       const res = await fetch("/api/hamyar/embed", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -303,9 +332,12 @@ export function OnlineClassPanel({
       const url = data.embed?.embedUrl || data.embed?.url;
       if (res.ok && url) {
         setEmbedUrl(url);
+        setLivekitSession(null);
         setActiveRoomId(room.id);
       } else {
-        setErrorMsg(data.error || "دریافت لینک ورود به کلاس ناموفق بود.");
+        setErrorMsg(
+          lkData.error || data.error || "دریافت لینک ورود به کلاس ناموفق بود."
+        );
       }
     } finally {
       setJoiningId(null);
@@ -413,7 +445,28 @@ export function OnlineClassPanel({
     });
   }, [rooms, isStudentMode, studentClassCode, searchQuery, stateFilter]);
 
-  // Custom Branded Classroom UI wrapping Hamyar SFU Iframe
+  // 100% Native Custom Classroom UI via LiveKit (No iframe)
+  if (livekitSession && activeRoom) {
+    return (
+      <LiveKitClassroom
+        room={activeRoom}
+        livekitUrl={livekitSession.url}
+        livekitToken={livekitSession.token}
+        participantId={externalUserId}
+        participantName={participantName}
+        isStudentMode={isStudentMode}
+        onExit={() => {
+          setLivekitSession(null);
+          setActiveRoomId(null);
+        }}
+        onToggleLock={() =>
+          handlePatchRoom(activeRoom.id, { locked: !activeRoom.locked })
+        }
+      />
+    );
+  }
+
+  // Fallback Branded Classroom UI wrapping Hamyar SFU Iframe
   if (embedUrl && activeRoom) {
     return (
       <CustomClassroomFrame
