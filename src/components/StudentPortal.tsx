@@ -79,6 +79,9 @@ export function StudentPortal({
         <OnlineExamPanel
           exams={exams}
           studentId={student.id}
+          studentName={student.name}
+          studentClassCode={student.classCode}
+          isStudentMode
           onAuditLog={onAuditLog}
         />
       </div>

@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import type { OnlineExam } from "@/types/crm";
 
 export interface StoredExamResult {
   id: string;
@@ -7,8 +8,16 @@ export interface StoredExamResult {
   examTitle: string;
   subject: string;
   studentId: string;
+  studentName?: string;
   earnedPoints: number;
   totalPoints: number;
+  mcqAnswers?: Record<string, number>;
+  essayAnswers?: Record<string, string>;
+  uploadedFiles?: Record<string, { fileName: string; sizeKb: number; dataUrl?: string }>;
+  tabSwitchCount?: number;
+  fullscreenExitCount?: number;
+  flaggedForReview?: boolean;
+  gradingStatus?: "auto_graded" | "pending_manual" | "graded";
   submittedAt: string;
 }
 
@@ -22,6 +31,7 @@ export interface ParentAlertRecord {
 }
 
 interface SchoolDbData {
+  customExams: OnlineExam[];
   examResults: StoredExamResult[];
   parentAlerts: ParentAlertRecord[];
 }
@@ -34,11 +44,12 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
     const raw = await fs.readFile(DB_FILE, "utf8");
     const parsed = JSON.parse(raw) as Partial<SchoolDbData>;
     return {
+      customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
       examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
       parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
     };
   } catch {
-    return { examResults: [], parentAlerts: [] };
+    return { customExams: [], examResults: [], parentAlerts: [] };
   }
 }
 

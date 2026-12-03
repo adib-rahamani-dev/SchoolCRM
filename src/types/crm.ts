@@ -80,11 +80,15 @@ export interface OnlineSession {
   recordingAvailable: boolean;
 }
 
+export type ExamQuestionType = "mcq" | "essay" | "upload";
+
 export interface ExamQuestion {
   id: string;
+  type?: ExamQuestionType;
   prompt: string;
-  options: string[];
-  correctIndex: number;
+  options?: string[];
+  correctIndex?: number;
+  sampleAnswer?: string;
   points: number;
 }
 
@@ -101,6 +105,9 @@ export interface OnlineExam {
   status: "active" | "upcoming" | "completed";
   antiCheatStrict: boolean;
   randomizeQuestions: boolean;
+  requireFullscreen?: boolean;
+  requireWebcam?: boolean;
+  maxTabSwitches?: number;
   participantsCount: number;
   averageScore?: number;
   questions: ExamQuestion[];

@@ -46,7 +46,7 @@ function applySecurityHeaders(response: NextResponse): NextResponse {
   response.headers.set("X-XSS-Protection", "1; mode=block");
   response.headers.set(
     "Permissions-Policy",
-    "geolocation=(), payment=(), usb=(), interest-cohort=()"
+    'camera=(self "https://class.redt.pro"), microphone=(self "https://class.redt.pro"), display-capture=(self "https://class.redt.pro"), fullscreen=(self "https://class.redt.pro"), geolocation=(), payment=(), usb=()'
   );
   response.headers.set(
     "Strict-Transport-Security",
