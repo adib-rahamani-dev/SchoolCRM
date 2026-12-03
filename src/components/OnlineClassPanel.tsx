@@ -386,6 +386,7 @@ export function OnlineClassPanel({
       <CustomClassroomFrame
         room={activeRoom}
         embedUrl={embedUrl}
+        participantId={externalUserId}
         participantName={participantName}
         isStudentMode={isStudentMode}
         onExit={() => {

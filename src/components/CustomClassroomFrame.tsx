@@ -22,6 +22,7 @@ import type { HamyarRoom } from "@/components/OnlineClassPanel";
 interface CustomClassroomFrameProps {
   room: HamyarRoom;
   embedUrl: string;
+  participantId: string;
   participantName: string;
   isStudentMode: boolean;
   onExit: () => void;
@@ -33,6 +34,7 @@ interface CustomClassroomFrameProps {
 export function CustomClassroomFrame({
   room,
   embedUrl,
+  participantId,
   participantName,
   isStudentMode,
   onExit,
@@ -45,6 +47,7 @@ export function CustomClassroomFrame({
   const [copied, setCopied] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [iframeKey, setIframeKey] = useState(0);
+  const recordIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -52,6 +55,75 @@ export function CustomClassroomFrame({
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // Automatically record classroom entry & exit (including tab close)
+  useEffect(() => {
+    let active = true;
+    fetch("/api/attendance/live", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "enter",
+        roomId: room.id,
+        roomTitle: room.title,
+        participantId,
+        participantName,
+        role: isStudentMode ? "student" : "host",
+      }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d.ok && d.record?.id) {
+          recordIdRef.current = d.record.id;
+        }
+      })
+      .catch(() => {});
+
+    const sendExitBeacon = () => {
+      const payload = JSON.stringify({
+        action: "exit",
+        recordId: recordIdRef.current || undefined,
+        roomId: room.id,
+        roomTitle: room.title,
+        participantId,
+        participantName,
+        role: isStudentMode ? "student" : "host",
+      });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(
+          "/api/attendance/live",
+          new Blob([payload], { type: "application/json" })
+        );
+      }
+    };
+
+    window.addEventListener("beforeunload", sendExitBeacon);
+    return () => {
+      active = false;
+      window.removeEventListener("beforeunload", sendExitBeacon);
+    };
+  }, [room.id, room.title, participantId, participantName, isStudentMode]);
+
+  const handleExitClick = async () => {
+    try {
+      await fetch("/api/attendance/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "exit",
+          recordId: recordIdRef.current || undefined,
+          roomId: room.id,
+          roomTitle: room.title,
+          participantId,
+          participantName,
+          role: isStudentMode ? "student" : "host",
+        }),
+      });
+    } catch {
+      // Ignore exit log error
+    }
+    onExit();
+  };
 
   const formatDuration = (total: number) => {
     const m = Math.floor(total / 60);
@@ -196,7 +268,7 @@ export function CustomClassroomFrame({
           </a>
 
           <button
-            onClick={onExit}
+            onClick={handleExitClick}
             className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
