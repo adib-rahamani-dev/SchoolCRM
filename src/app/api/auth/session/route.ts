@@ -60,7 +60,10 @@ export async function POST(request: Request) {
         expiresAt: now + 1000 * 60 * 60 * 8,
       };
     } else {
-      const studentMatch = STUDENTS.find((st) => st.nationalId === username);
+      const paddedUsername = username.padStart(10, "0");
+      const studentMatch = STUDENTS.find(
+        (st) => st.nationalId === username || st.nationalId === paddedUsername
+      );
       if (studentMatch) {
         payload = {
           userId: studentMatch.id,

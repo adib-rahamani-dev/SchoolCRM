@@ -19,12 +19,12 @@ interface LoginScreenProps {
 }
 
 const SAMPLE_LOGINS = [
-  { label: "مدیر کل (دکتر مرادی)", nationalId: "0078123456", badge: "همه کلاس‌ها" },
-  { label: "معاون (مهندس کریمی)", nationalId: "0081234567", badge: "مدیریت آموزش" },
-  { label: "دبیر (استاد شریفی)", nationalId: "0069876543", badge: "دبیر ریاضی" },
-  { label: "امیرحسین رضایی", nationalId: "0451234561", badge: "دانش‌آموز 101A" },
-  { label: "پارسا حسینی", nationalId: "0451234563", badge: "دانش‌آموز 101B" },
-  { label: "سپهر اکبری", nationalId: "0451234571", badge: "دانش‌آموز 301A" },
+  { label: "مدیر کل سامانه", nationalId: "0078123456", badge: "همه کلاس‌ها" },
+  { label: "معاون آموزشی", nationalId: "0081234567", badge: "مدیریت آموزش" },
+  { label: "حسن آقاجانی", nationalId: "88513058", badge: "دبیر" },
+  { label: "ادیب رحمانی", nationalId: "4380696561", badge: "دانش‌آموز 101B" },
+  { label: "امیرعباس رحمانی", nationalId: "4380694488", badge: "دانش‌آموز 101A" },
+  { label: "آبتین رحمانی", nationalId: "4380631796", badge: "دانش‌آموز 301A" },
 ];
 
 export function LoginScreen({
