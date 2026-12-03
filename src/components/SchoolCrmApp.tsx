@@ -24,7 +24,7 @@ import {
   STAFF_MEMBERS,
   STUDENTS,
 } from "@/data/mockData";
-import type { AuditEvent, UserRole } from "@/lib/security";
+import type { AuditEvent, SessionPayload, UserRole } from "@/lib/security";
 import type { StaffMember, Student } from "@/types/crm";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { PeopleAndClassesPanel } from "@/components/PeopleAndClassesPanel";
@@ -65,10 +65,7 @@ const subscribeNoop = () => () => {};
 
 export function SchoolCrmApp() {
   const [authChecked, setAuthChecked] = useState(false);
-  const [currentUser, setCurrentUser] = useState<{
-    role: UserRole;
-    name: string;
-  } | null>(null);
+  const [currentUser, setCurrentUser] = useState<SessionPayload | null>(null);
 
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
@@ -123,7 +120,7 @@ export function SchoolCrmApp() {
       .then((d) => {
         if (!active) return;
         if (d.authenticated && d.session) {
-          setCurrentUser({ role: d.session.role, name: d.session.name });
+          setCurrentUser(d.session as SessionPayload);
         }
         setAuthChecked(true);
       })
@@ -211,6 +208,8 @@ export function SchoolCrmApp() {
   }
 
   const isStudentMode = currentUser.role === "student";
+  const loggedInStudent =
+    students.find((s) => s.id === currentUser.userId) || students[0];
   const allowedNavItems = NAV_ITEMS.filter((item) =>
     item.roles.includes(currentUser.role)
   );
@@ -367,7 +366,7 @@ export function SchoolCrmApp() {
         <main className="flex-1 px-5 sm:px-8 pb-10 max-w-7xl w-full mx-auto">
           {isStudentMode ? (
             <StudentPortal
-              student={students[0]}
+              student={loggedInStudent}
               hamyarRooms={hamyarRooms}
               exams={ONLINE_EXAMS}
               scheduleSlots={SCHEDULE_SLOTS}

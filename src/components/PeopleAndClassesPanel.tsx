@@ -69,6 +69,7 @@ export function PeopleAndClassesPanel({
         name: safeName,
         nationalId: clean(newNationalId) || "0459988776",
         classId: targetClass.id,
+        classCode: targetClass.code,
         className: targetClass.title,
         grade: targetClass.grade,
         parentPhone: clean(newPhone) || "09120000000",

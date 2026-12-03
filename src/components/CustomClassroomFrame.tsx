@@ -97,9 +97,26 @@ export function CustomClassroomFrame({
       }
     };
 
+    const heartbeatTimer = setInterval(() => {
+      fetch("/api/attendance/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "heartbeat",
+          recordId: recordIdRef.current || undefined,
+          roomId: room.id,
+          roomTitle: room.title,
+          participantId,
+          participantName,
+          role: isStudentMode ? "student" : "host",
+        }),
+      }).catch(() => {});
+    }, 20000);
+
     window.addEventListener("beforeunload", sendExitBeacon);
     return () => {
       active = false;
+      clearInterval(heartbeatTimer);
       window.removeEventListener("beforeunload", sendExitBeacon);
     };
   }, [room.id, room.title, participantId, participantName, isStudentMode]);

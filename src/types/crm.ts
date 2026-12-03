@@ -39,6 +39,7 @@ export interface Student {
   name: string;
   nationalId: string;
   classId: string;
+  classCode: string;
   className: string;
   grade: string;
   parentPhone: string;

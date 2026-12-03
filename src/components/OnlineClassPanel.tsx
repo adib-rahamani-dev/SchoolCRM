@@ -49,13 +49,30 @@ interface HamyarUsage {
 
 interface OnlineClassPanelProps {
   isStudentMode?: boolean;
+  studentClassCode?: string;
   participantName?: string;
   externalUserId?: string;
   onRoomsUpdated?: (rooms: HamyarRoom[]) => void;
 }
 
+const CLASS_CODES = [
+  "101A",
+  "101B",
+  "102",
+  "103",
+  "201A",
+  "201B",
+  "202",
+  "203",
+  "301A",
+  "301B",
+  "302",
+  "303",
+];
+
 export function OnlineClassPanel({
   isStudentMode = false,
+  studentClassCode,
   participantName = "مدیر مجموعه",
   externalUserId = "admin-1",
   onRoomsUpdated,
@@ -77,7 +94,9 @@ export function OnlineClassPanel({
 
   // Create Room Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [selectedClassCode, setSelectedClassCode] = useState("101A");
   const [newTitle, setNewTitle] = useState("");
+  const [startsAtInput, setStartsAtInput] = useState("");
   const [newDuration, setNewDuration] = useState(90);
   const [orgAccess, setOrgAccess] = useState(true);
   const [openParticipation, setOpenParticipation] = useState(false);
@@ -190,16 +209,24 @@ export function OnlineClassPanel({
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    const title = newTitle.replace(/[<>]/g, "").trim();
-    if (title.length < 2) return;
+    const rawTitle = newTitle.replace(/[<>]/g, "").trim();
+    const title = rawTitle
+      ? rawTitle.toLowerCase().includes(selectedClassCode.toLowerCase())
+        ? rawTitle
+        : `${selectedClassCode} - ${rawTitle}`
+      : selectedClassCode;
     setCreating(true);
     setErrorMsg(null);
     try {
+      const startsAtIso = startsAtInput
+        ? new Date(startsAtInput).toISOString()
+        : undefined;
       const res = await fetch("/api/hamyar/rooms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title,
+          startsAt: startsAtIso,
           durationMinutes: newDuration,
           organizationAccess: orgAccess,
           openParticipation,
@@ -208,6 +235,7 @@ export function OnlineClassPanel({
       const data = await res.json();
       if (res.ok && data.ok) {
         setNewTitle("");
+        setStartsAtInput("");
         setShowCreateModal(false);
         await refreshData();
       } else {
@@ -371,6 +399,11 @@ export function OnlineClassPanel({
 
   const filteredRooms = useMemo(() => {
     return rooms.filter((r) => {
+      if (isStudentMode && studentClassCode) {
+        if (!r.title.toLowerCase().includes(studentClassCode.toLowerCase())) {
+          return false;
+        }
+      }
       const matchesQuery = r.title
         .toLowerCase()
         .includes(searchQuery.trim().toLowerCase());
@@ -378,7 +411,7 @@ export function OnlineClassPanel({
         stateFilter === "all" || r.state === stateFilter;
       return matchesQuery && matchesFilter;
     });
-  }, [rooms, searchQuery, stateFilter]);
+  }, [rooms, isStudentMode, studentClassCode, searchQuery, stateFilter]);
 
   // Custom Branded Classroom UI wrapping Hamyar SFU Iframe
   if (embedUrl && activeRoom) {
@@ -594,19 +627,45 @@ export function OnlineClassPanel({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="sm:col-span-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
                 <label className="block text-xs font-semibold mb-1.5">
-                  نام کلاس یا کد درس
+                  انتخاب کلاس
+                </label>
+                <select
+                  value={selectedClassCode}
+                  onChange={(e) => setSelectedClassCode(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
+                >
+                  {CLASS_CODES.map((code) => (
+                    <option key={code} value={code}>
+                      کلاس {code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1.5">
+                  عنوان درس (اختیاری)
                 </label>
                 <input
                   type="text"
-                  required
-                  autoFocus
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="مثال: ریاضی ۱ — کلاس ۱۰۱"
+                  placeholder="مثال: ریاضی ۱"
                   className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1.5">
+                  زمان‌بندی شروع (اختیاری)
+                </label>
+                <input
+                  type="datetime-local"
+                  dir="ltr"
+                  value={startsAtInput}
+                  onChange={(e) => setStartsAtInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-mono"
                 />
               </div>
               <div>

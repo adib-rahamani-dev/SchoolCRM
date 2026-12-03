@@ -1,23 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { STAFF_MEMBERS, STUDENTS } from "@/data/mockData";
 import {
   signSessionToken,
   verifySessionToken,
-  type UserRole,
+  type SessionPayload,
 } from "@/lib/security";
 
 const loginSchema = z.object({
-  role: z.enum(["admin", "deputy", "teacher", "student"]),
-  name: z.string().min(2).max(80),
-  username: z.string().min(2).max(60).optional(),
+  username: z.string().min(5).max(20),
+  password: z.string().min(5).max(20),
 });
-
-const ROLE_DEFAULT_IDS: Record<UserRole, string> = {
-  admin: "st-1",
-  deputy: "st-2",
-  teacher: "st-3",
-  student: "std-1",
-};
 
 export async function GET(request: Request) {
   const cookieHeader = request.headers.get("cookie") || "";
@@ -38,19 +31,56 @@ export async function POST(request: Request) {
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "اطلاعات ورود نامعتبر است." },
+        { error: "کد ملی باید معتبر باشد (نام کاربری و رمز عبور هر دو کد ملی است)." },
         { status: 400 }
       );
     }
 
+    const username = parsed.data.username.trim();
+    const password = parsed.data.password.trim();
+
+    if (username !== password) {
+      return NextResponse.json(
+        { error: "نام کاربری یا رمز عبور (کد ملی) اشتباه است." },
+        { status: 401 }
+      );
+    }
+
     const now = Date.now();
-    const payload = {
-      userId: ROLE_DEFAULT_IDS[parsed.data.role],
-      name: parsed.data.name,
-      role: parsed.data.role,
-      issuedAt: now,
-      expiresAt: now + 1000 * 60 * 60 * 8,
-    };
+    let payload: SessionPayload | null = null;
+
+    const staffMatch = STAFF_MEMBERS.find((s) => s.nationalId === username);
+    if (staffMatch) {
+      payload = {
+        userId: staffMatch.id,
+        name: staffMatch.name,
+        role: staffMatch.role,
+        nationalId: staffMatch.nationalId,
+        issuedAt: now,
+        expiresAt: now + 1000 * 60 * 60 * 8,
+      };
+    } else {
+      const studentMatch = STUDENTS.find((st) => st.nationalId === username);
+      if (studentMatch) {
+        payload = {
+          userId: studentMatch.id,
+          name: studentMatch.name,
+          role: "student",
+          nationalId: studentMatch.nationalId,
+          classId: studentMatch.classId,
+          classCode: studentMatch.classCode,
+          issuedAt: now,
+          expiresAt: now + 1000 * 60 * 60 * 8,
+        };
+      }
+    }
+
+    if (!payload) {
+      return NextResponse.json(
+        { error: "کاربری با این کد ملی در سامانه ثبت نشده است. ورود مهمان مجاز نیست." },
+        { status: 401 }
+      );
+    }
 
     const token = signSessionToken(payload);
     const response = NextResponse.json({ ok: true, session: payload });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { hamyarFetch } from "@/lib/hamyar";
+import { verifySessionToken } from "@/lib/security";
 
 const embedRequestSchema = z.object({
   roomId: z.string().min(1).max(80),
@@ -12,6 +13,19 @@ const embedRequestSchema = z.object({
 
 export async function POST(request: Request) {
   try {
+    const cookieHeader = request.headers.get("cookie") || "";
+    const match = cookieHeader.match(/schoolcrm_session=([^;]+)/);
+    const session = match?.[1]
+      ? verifySessionToken(decodeURIComponent(match[1]))
+      : null;
+
+    if (!session) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی غیرمجاز: ورود با کد ملی الزامی است (مهمان مجاز نیست)." },
+        { status: 401 }
+      );
+    }
+
     const body = await request.json();
     const parsed = embedRequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -21,19 +35,53 @@ export async function POST(request: Request) {
       );
     }
 
+    const { roomId, ttlSeconds } = parsed.data;
+    let effectiveRole = parsed.data.role;
+    let effectiveName = parsed.data.participantName;
+    let effectiveUserId = parsed.data.externalUserId;
+
+    // Enforce strict student class isolation on server
+    if (session.role === "student") {
+      effectiveRole = "attendee";
+      effectiveName = session.name;
+      effectiveUserId = session.userId;
+
+      const roomsRes = await hamyarFetch<{
+        items?: { id: string; title: string }[];
+      }>("/rooms");
+
+      const targetRoom = roomsRes.data?.items?.find((r) => r.id === roomId);
+      const classCode = (session.classCode || "").toLowerCase();
+      if (
+        !targetRoom ||
+        !classCode ||
+        !targetRoom.title.toLowerCase().includes(classCode)
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `شما فقط مجاز به ورود به کلاس ${session.classCode} هستید.`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const originHeader = request.headers.get("origin");
     const hostHeader = request.headers.get("host");
     const derivedOrigin =
       originHeader ||
       (hostHeader ? `http://${hostHeader}` : "http://localhost:3000");
 
-    const { roomId, ...rest } = parsed.data;
     const res = await hamyarFetch<{ embedUrl?: string; url?: string }>(
       `/rooms/${encodeURIComponent(roomId)}/embed`,
       {
         method: "POST",
         body: JSON.stringify({
-          ...rest,
+          participantName: effectiveName,
+          externalUserId: effectiveUserId,
+          role: effectiveRole,
+          ttlSeconds,
           allowedOrigins: [derivedOrigin],
         }),
       }

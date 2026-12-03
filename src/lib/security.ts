@@ -7,6 +7,9 @@ export interface SessionPayload {
   userId: string;
   name: string;
   role: UserRole;
+  nationalId: string;
+  classId?: string;
+  classCode?: string;
   issuedAt: number;
   expiresAt: number;
 }

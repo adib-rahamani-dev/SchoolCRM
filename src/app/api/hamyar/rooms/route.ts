@@ -4,6 +4,7 @@ import { hamyarFetch } from "@/lib/hamyar";
 
 const createRoomSchema = z.object({
   title: z.string().min(2).max(120),
+  startsAt: z.string().optional(),
   durationMinutes: z.number().int().min(10).max(480).default(90),
   organizationAccess: z.boolean().default(true),
   openParticipation: z.boolean().default(false),

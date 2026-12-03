@@ -11,13 +11,15 @@ export interface LiveAttendanceRecord {
   participantName: string;
   role: string;
   enteredAt: string;
+  lastSeenAt: string;
   exitedAt: string | null;
   durationSeconds: number;
-  status: "in_class" | "completed";
+  status: "in_class" | "completed" | "offline";
 }
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 const DATA_FILE = path.join(DATA_DIR, "live-attendance.json");
+const OFFLINE_THRESHOLD_MS = 45_000;
 
 async function readRecords(): Promise<LiveAttendanceRecord[]> {
   try {
@@ -35,7 +37,7 @@ async function writeRecords(records: LiveAttendanceRecord[]): Promise<void> {
 }
 
 const liveEventSchema = z.object({
-  action: z.enum(["enter", "exit"]),
+  action: z.enum(["enter", "heartbeat", "exit"]),
   recordId: z.string().optional(),
   roomId: z.string().min(1).max(80),
   roomTitle: z.string().min(1).max(120),
@@ -48,14 +50,25 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const roomId = searchParams.get("roomId");
   const records = await readRecords();
+  const now = Date.now();
+
+  const enriched = records.map((rec) => {
+    if (rec.status === "in_class") {
+      const lastSeenMs = new Date(rec.lastSeenAt || rec.enteredAt).getTime();
+      if (now - lastSeenMs > OFFLINE_THRESHOLD_MS) {
+        return { ...rec, status: "offline" as const };
+      }
+    }
+    return rec;
+  });
 
   const filtered = roomId
-    ? records.filter((r) => r.roomId === roomId)
-    : records;
+    ? enriched.filter((r) => r.roomId === roomId)
+    : enriched;
 
   return NextResponse.json({
     ok: true,
-    records: filtered.slice(0, 100),
+    records: filtered.slice(0, 150),
   });
 }
 
@@ -82,6 +95,7 @@ export async function POST(request: Request) {
         participantName: parsed.data.participantName,
         role: parsed.data.role,
         enteredAt: nowIso,
+        lastSeenAt: nowIso,
         exitedAt: null,
         durationSeconds: 0,
         status: "in_class",
@@ -92,13 +106,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, record: newRecord });
     }
 
-    // action === "exit"
     const idx = records.findIndex((r) =>
       parsed.data.recordId
         ? r.id === parsed.data.recordId
         : r.roomId === parsed.data.roomId &&
           r.participantId === parsed.data.participantId &&
-          r.status === "in_class"
+          r.status !== "completed"
     );
 
     if (idx === -1) {
@@ -112,8 +125,21 @@ export async function POST(request: Request) {
       Math.round((Date.now() - enteredMs) / 1000)
     );
 
+    if (parsed.data.action === "heartbeat") {
+      records[idx] = {
+        ...target,
+        lastSeenAt: nowIso,
+        durationSeconds,
+        status: "in_class",
+      };
+      await writeRecords(records);
+      return NextResponse.json({ ok: true, record: records[idx] });
+    }
+
+    // action === "exit"
     records[idx] = {
       ...target,
+      lastSeenAt: nowIso,
       exitedAt: nowIso,
       durationSeconds,
       status: "completed",

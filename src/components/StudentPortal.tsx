@@ -34,8 +34,11 @@ export function StudentPortal({
 }: StudentPortalProps) {
   const [view, setView] = useState<"home" | "online-class" | "exams">("home");
 
+  const myRooms = hamyarRooms.filter((r) =>
+    r.title.toLowerCase().includes(student.classCode.toLowerCase())
+  );
   const liveRoom =
-    hamyarRooms.find((r) => r.state === "open") || hamyarRooms[0] || null;
+    myRooms.find((r) => r.state === "open") || myRooms[0] || null;
 
   const activeExam =
     exams.find((e) => e.classId === student.classId && e.status === "active") ||
@@ -55,6 +58,7 @@ export function StudentPortal({
         </button>
         <OnlineClassPanel
           isStudentMode
+          studentClassCode={student.classCode}
           participantName={student.name}
           externalUserId={student.id}
         />

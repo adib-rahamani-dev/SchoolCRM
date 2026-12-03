@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
   Clock,
@@ -10,6 +10,9 @@ import {
   RefreshCw,
   Video,
   ClipboardCheck,
+  Download,
+  WifiOff,
+  UserX,
 } from "lucide-react";
 import type { AttendanceStatus, SchoolClass, Student } from "@/types/crm";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
@@ -28,8 +31,9 @@ export function AttendancePanel({
   const [viewMode, setViewMode] = useState<"manual" | "online-logs">(
     "online-logs"
   );
+  const [logClassFilter, setLogClassFilter] = useState<string>("all");
   const [selectedClassId, setSelectedClassId] = useState(
-    classes[0]?.id || "cls-101"
+    classes[0]?.id || "cls-101a"
   );
   const [sessionDate, setSessionDate] = useState("۱۴۰۵/۰۹/۱۱");
   const [statuses, setStatuses] = useState<Record<string, AttendanceStatus>>(
@@ -75,6 +79,35 @@ export function AttendancePanel({
     };
   }, []);
 
+  const filteredLiveRecords = useMemo(() => {
+    if (logClassFilter === "all") return liveRecords;
+    return liveRecords.filter((r) =>
+      r.roomTitle.toLowerCase().includes(logClassFilter.toLowerCase())
+    );
+  }, [liveRecords, logClassFilter]);
+
+  const absentStudents = useMemo(() => {
+    const targetStudents =
+      logClassFilter === "all"
+        ? students
+        : students.filter((s) => s.classCode === logClassFilter);
+
+    const presentIds = new Set(
+      filteredLiveRecords.map((r) => r.participantId)
+    );
+    return targetStudents.filter((s) => !presentIds.has(s.id));
+  }, [students, logClassFilter, filteredLiveRecords]);
+
+  const onlineCount = filteredLiveRecords.filter(
+    (r) => r.status === "in_class"
+  ).length;
+  const offlineCount = filteredLiveRecords.filter(
+    (r) => r.status === "offline"
+  ).length;
+  const completedCount = filteredLiveRecords.filter(
+    (r) => r.status === "completed"
+  ).length;
+
   const formatTimeFa = (iso: string | null) => {
     if (!iso) return "—";
     try {
@@ -94,6 +127,31 @@ export function AttendancePanel({
     const s = seconds % 60;
     if (m === 0) return `${s} ثانیه`;
     return `${m} دقیقه و ${s} ثانیه`;
+  };
+
+  const handleExportCsv = () => {
+    const header = "نام,کلاس,ورود,خروج,مدت حضور (ثانیه),وضعیت\n";
+    const rows = filteredLiveRecords
+      .map(
+        (r) =>
+          `"${r.participantName}","${r.roomTitle}","${formatTimeFa(
+            r.enteredAt
+          )}","${formatTimeFa(r.exitedAt)}",${r.durationSeconds},"${r.status}"`
+      )
+      .join("\n");
+    const absentRows = absentStudents
+      .map((s) => `"${s.name}","${s.classCode}","—","—",0,"غایب"`)
+      .join("\n");
+
+    const blob = new Blob(["\uFEFF" + header + rows + (absentRows ? "\n" + absentRows : "")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `attendance-report-${logClassFilter}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const classStudents = students.filter((s) => s.classId === selectedClassId);
@@ -134,7 +192,7 @@ export function AttendancePanel({
         );
         onAuditLog(
           "ثبت حضور و غیاب کلاس",
-          `کلاس ${selectedClassId} برای تاریخ ${sessionDate} (${data.summary.present} حاضر، ${data.summary.absent_unexcused} غایب)`
+          `کلاس ${selectedClassId} برای تاریخ ${sessionDate}`
         );
       } else {
         setSaveMessage(data.error || "خطا در ثبت اطلاعات");
@@ -157,8 +215,8 @@ export function AttendancePanel({
 
   return (
     <div className="space-y-5">
-      {/* Mode Switcher */}
-      <div className="card-clean p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Mode Switcher & Class Filter */}
+      <div className="card-clean p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="inline-flex p-1 rounded-xl bg-[#F4F5F7] gap-1">
           <button
             onClick={() => setViewMode("online-logs")}
@@ -169,7 +227,7 @@ export function AttendancePanel({
             }`}
           >
             <Video className="w-3.5 h-3.5 text-[#0F766E]" />
-            ساعت ورود و خروج کلاس آنلاین ({liveRecords.length})
+            گزارش آنلاین، آفلاین و غائبین ({filteredLiveRecords.length})
           </button>
           <button
             onClick={() => setViewMode("manual")}
@@ -185,87 +243,176 @@ export function AttendancePanel({
         </div>
 
         {viewMode === "online-logs" && (
-          <button
-            onClick={loadLiveRecords}
-            className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loadingLogs ? "animate-spin" : ""}`}
-            />
-            بروزرسانی گزارش
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={logClassFilter}
+              onChange={(e) => setLogClassFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
+            >
+              <option value="all">همه کلاس‌ها</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.code}>
+                  کلاس {c.code}
+                </option>
+              ))}
+            </select>
+
+            <button
+              onClick={loadLiveRecords}
+              className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingLogs ? "animate-spin" : ""}`}
+              />
+              بروزرسانی
+            </button>
+
+            <button
+              onClick={handleExportCsv}
+              className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              خروجی اکسل (CSV)
+            </button>
+          </div>
         )}
       </div>
 
-      {/* Live Online Entry/Exit & Duration Logs */}
+      {/* Live Online Entry/Exit, Offline & Absent Report */}
       {viewMode === "online-logs" && (
-        <div className="card-clean overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E8EAEF] flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold">
-                گزارش دقیق ساعت ورود، خروج و مدت حضور در کلاس آنلاین
-              </h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                با ورود دانش‌آموز یا دبیر به کلاس آنلاین همیار، زمان ورود و خروج به‌صورت خودکار ثبت می‌شود.
-              </p>
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="card-clean p-4 flex items-center justify-between">
+              <span className="text-[#6B7280]">حاضر در کلاس</span>
+              <span className="font-extrabold text-emerald-600 text-lg tabular-nums">
+                {onlineCount}
+              </span>
+            </div>
+            <div className="card-clean p-4 flex items-center justify-between">
+              <span className="text-[#6B7280] inline-flex items-center gap-1">
+                <WifiOff className="w-3.5 h-3.5 text-amber-600" />
+                آفلاین / قطع‌شده
+              </span>
+              <span className="font-extrabold text-amber-600 text-lg tabular-nums">
+                {offlineCount}
+              </span>
+            </div>
+            <div className="card-clean p-4 flex items-center justify-between">
+              <span className="text-[#6B7280]">خروج ثبت‌شده</span>
+              <span className="font-extrabold text-[#111827] text-lg tabular-nums">
+                {completedCount}
+              </span>
+            </div>
+            <div className="card-clean p-4 flex items-center justify-between">
+              <span className="text-[#6B7280] inline-flex items-center gap-1">
+                <UserX className="w-3.5 h-3.5 text-rose-600" />
+                غائبین کلاس
+              </span>
+              <span className="font-extrabold text-rose-600 text-lg tabular-nums">
+                {absentStudents.length}
+              </span>
             </div>
           </div>
 
-          {liveRecords.length === 0 ? (
-            <div className="p-10 text-center text-xs text-[#6B7280]">
-              هنوز ترددی در کلاس‌های آنلاین ثبت نشده است. با ورود به یک کلاس آنلاین، ساعت ورود و خروج به‌صورت خودکار اینجا ثبت می‌شود.
+          <div className="card-clean overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E8EAEF]">
+              <h2 className="text-sm font-bold">
+                گزارش ساعت ورود، خروج، مدت حضور و وضعیت اتصال
+              </h2>
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
-                  <tr>
-                    <th className="py-3.5 px-4 font-semibold">نام شرکت‌کننده</th>
-                    <th className="py-3.5 px-4 font-semibold">کلاس</th>
-                    <th className="py-3.5 px-4 font-semibold">ساعت ورود</th>
-                    <th className="py-3.5 px-4 font-semibold">ساعت خروج</th>
-                    <th className="py-3.5 px-4 font-semibold">میزان حضور</th>
-                    <th className="py-3.5 px-4 font-semibold">وضعیت</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E8EAEF]">
-                  {liveRecords.map((rec) => (
-                    <tr key={rec.id} className="hover:bg-[#F8F9FB]">
-                      <td className="py-3.5 px-4 font-bold">
-                        {rec.participantName}
-                      </td>
-                      <td className="py-3.5 px-4 text-[#6B7280]">
-                        {rec.roomTitle}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums">
-                        {formatTimeFa(rec.enteredAt)}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums">
-                        {rec.exitedAt ? formatTimeFa(rec.exitedAt) : "در کلاس"}
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-[#0F766E] tabular-nums">
-                        {formatDurationFa(rec.durationSeconds, rec.status)}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`px-2.5 py-1 rounded-full font-semibold ${
-                            rec.status === "in_class"
-                              ? "bg-emerald-500/10 text-emerald-600"
-                              : "bg-[#F4F5F7] text-[#6B7280]"
-                          }`}
-                        >
-                          {rec.status === "in_class"
-                            ? "در حال حضور"
-                            : "خروج ثبت‌شده"}
-                        </span>
-                      </td>
+
+            {filteredLiveRecords.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#6B7280]">
+                هنوز ترددی برای این فیلتر ثبت نشده است.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
+                    <tr>
+                      <th className="py-3.5 px-4 font-semibold">نام</th>
+                      <th className="py-3.5 px-4 font-semibold">کلاس</th>
+                      <th className="py-3.5 px-4 font-semibold">ساعت ورود</th>
+                      <th className="py-3.5 px-4 font-semibold">ساعت خروج</th>
+                      <th className="py-3.5 px-4 font-semibold">مدت حضور</th>
+                      <th className="py-3.5 px-4 font-semibold">وضعیت</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#E8EAEF]">
+                    {filteredLiveRecords.map((rec) => (
+                      <tr key={rec.id} className="hover:bg-[#F8F9FB]">
+                        <td className="py-3.5 px-4 font-bold">
+                          {rec.participantName}
+                        </td>
+                        <td className="py-3.5 px-4 text-[#6B7280]">
+                          {rec.roomTitle}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono tabular-nums">
+                          {formatTimeFa(rec.enteredAt)}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono tabular-nums">
+                          {rec.exitedAt
+                            ? formatTimeFa(rec.exitedAt)
+                            : rec.status === "offline"
+                            ? "قطع ارتباط"
+                            : "در کلاس"}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-[#0F766E] tabular-nums">
+                          {formatDurationFa(rec.durationSeconds, rec.status)}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`px-2.5 py-1 rounded-full font-semibold ${
+                              rec.status === "in_class"
+                                ? "bg-emerald-500/10 text-emerald-600"
+                                : rec.status === "offline"
+                                ? "bg-amber-500/10 text-amber-600"
+                                : "bg-[#F4F5F7] text-[#6B7280]"
+                            }`}
+                          >
+                            {rec.status === "in_class"
+                              ? "آنلاین"
+                              : rec.status === "offline"
+                              ? "آفلاین / قطع‌شده"
+                              : "خروج ثبت‌شده"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Absent Students List */}
+          {absentStudents.length > 0 && (
+            <div className="card-clean p-5 space-y-3">
+              <h3 className="text-sm font-bold text-rose-600 inline-flex items-center gap-1.5">
+                <UserX className="w-4 h-4" />
+                لیست غائبین ({absentStudents.length} نفر)
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                {absentStudents.map((st) => (
+                  <div
+                    key={st.id}
+                    className="p-3 rounded-xl bg-rose-500/5 border border-rose-500/15 flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="font-bold">{st.name}</span>
+                      <span className="block text-[11px] text-[#6B7280] font-mono">
+                        کد ملی: {st.nationalId}
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-[#E8EAEF] font-semibold">
+                      {st.classCode}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
-        </div>
+        </>
       )}
 
       {/* Manual Roll-Call */}
