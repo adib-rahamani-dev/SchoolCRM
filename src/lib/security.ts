@@ -66,6 +66,21 @@ export function verifySessionToken(token: string): SessionPayload | null {
   }
 }
 
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPasswordHash(password: string, stored: string): boolean {
+  const [salt, keyHex] = stored.split(":");
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, "hex");
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
 export function sanitizeText(input: string): string {
   return input
     .replace(/&/g, "&amp;")

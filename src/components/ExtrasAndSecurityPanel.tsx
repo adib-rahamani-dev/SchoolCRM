@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ShieldCheck,
   Lock,
@@ -9,6 +9,8 @@ import {
   AlertOctagon,
   Terminal,
   CheckCircle2,
+  Download,
+  MessageSquare,
 } from "lucide-react";
 import { ROLE_PERMISSIONS, type AuditEvent, type UserRole } from "@/lib/security";
 import type { AssignmentItem, Student } from "@/types/crm";
@@ -42,6 +44,45 @@ export function ExtrasAndSecurityPanel({
   onAuditLog,
 }: ExtrasAndSecurityPanelProps) {
   const [wafTestResult, setWafTestResult] = useState<string | null>(null);
+  const [smsProvider, setSmsProvider] = useState<
+    "disabled" | "kavenegar" | "melipayamak"
+  >("disabled");
+  const [senderNumber, setSenderNumber] = useState("");
+  const [smsMsg, setSmsMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (mode !== "security") return;
+    let active = true;
+    fetch("/api/crm/store")
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d.ok && d.smsConfig) {
+          setSmsProvider(d.smsConfig.provider || "disabled");
+          setSenderNumber(d.smsConfig.senderNumber || "");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mode]);
+
+  const handleSaveSmsConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch("/api/crm/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "sms_config",
+        provider: smsProvider,
+        senderNumber,
+      }),
+    });
+    if (res.ok) {
+      setSmsMsg("تنظیمات درگاه پیامک ذخیره شد.");
+      setTimeout(() => setSmsMsg(null), 3000);
+    }
+  };
 
   const runWafSelfTest = async () => {
     setWafTestResult("در حال ارسال درخواست آزمایشی تزریق SQL به WAF...");
@@ -224,6 +265,73 @@ export function ExtrasAndSecurityPanel({
             <p className="text-[#5A6577] leading-relaxed">{item.desc}</p>
           </div>
         ))}
+      </div>
+
+      {/* SMS Gateway & Full Database Backup */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <form
+          onSubmit={handleSaveSmsConfig}
+          className="card-clean p-5 space-y-3 text-xs"
+        >
+          <h3 className="text-sm font-bold inline-flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-[#0F766E]" />
+            تنظیمات درگاه پیامک اطلاع‌رسانی به والدین
+          </h3>
+          <div className="grid grid-cols-2 gap-2.5">
+            <select
+              value={smsProvider}
+              onChange={(e) =>
+                setSmsProvider(
+                  e.target.value as "disabled" | "kavenegar" | "melipayamak"
+                )
+              }
+              className="px-3 py-2 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
+            >
+              <option value="disabled">ثبت داخلی (بدون پیامک)</option>
+              <option value="kavenegar">کاوه‌نگار (Kavenegar)</option>
+              <option value="melipayamak">ملی‌پیامک (Melipayamak)</option>
+            </select>
+            <input
+              type="text"
+              dir="ltr"
+              value={senderNumber}
+              onChange={(e) => setSenderNumber(e.target.value)}
+              placeholder="شماره خط ارسال (اختیاری)"
+              className="px-3 py-2 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-mono"
+            />
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] text-[#6B7280]">
+              {smsMsg || "کلید SMS_API_KEY در .env.local قرار می‌گیرد."}
+            </span>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer"
+            >
+              ذخیره
+            </button>
+          </div>
+        </form>
+
+        <div className="card-clean p-5 flex flex-col justify-between gap-3 text-xs">
+          <div>
+            <h3 className="text-sm font-bold inline-flex items-center gap-2">
+              <Download className="w-4 h-4 text-[#0F766E]" />
+              پشتیبان‌گیری و انتقال دیتابیس (Backup)
+            </h3>
+            <p className="text-[#6B7280] mt-1 leading-relaxed">
+              دریافت خروجی کامل JSON از دروس، نمرات، آزمون‌ها، اعلانات و سوابق حضور و غیاب. اسکیمای PostgreSQL نیز در{" "}
+              <code dir="ltr">prisma/schema.prisma</code> آماده است.
+            </p>
+          </div>
+          <a
+            href="/api/crm/backup"
+            className="w-full py-2.5 rounded-xl bg-[#111827] text-white font-bold inline-flex items-center justify-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            دانلود فایل پشتیبان کل سیستم (JSON)
+          </a>
+        </div>
       </div>
 
       {/* RBAC Matrix */}

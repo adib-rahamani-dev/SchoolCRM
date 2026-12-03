@@ -63,6 +63,12 @@ export interface StudentSubjectScore {
   total: number;
 }
 
+export interface SmsConfig {
+  provider: "disabled" | "kavenegar" | "melipayamak";
+  senderNumber: string;
+  apiKeySet: boolean;
+}
+
 interface SchoolDbData {
   customExams: OnlineExam[];
   examResults: StoredExamResult[];
@@ -70,6 +76,8 @@ interface SchoolDbData {
   announcements: AnnouncementRecord[];
   subjects: SubjectDefinition[];
   studentScores: StudentSubjectScore[];
+  passwordHashes: Record<string, string>;
+  smsConfig: SmsConfig;
 }
 
 const DEFAULT_SUBJECTS: SubjectDefinition[] = [
@@ -99,6 +107,15 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       studentScores: Array.isArray(parsed.studentScores)
         ? parsed.studentScores
         : [],
+      passwordHashes:
+        parsed.passwordHashes && typeof parsed.passwordHashes === "object"
+          ? parsed.passwordHashes
+          : {},
+      smsConfig: parsed.smsConfig || {
+        provider: "disabled",
+        senderNumber: "",
+        apiKeySet: Boolean(process.env.SMS_API_KEY),
+      },
     };
   } catch {
     return {
@@ -108,6 +125,12 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       announcements: [],
       subjects: DEFAULT_SUBJECTS,
       studentScores: [],
+      passwordHashes: {},
+      smsConfig: {
+        provider: "disabled",
+        senderNumber: "",
+        apiKeySet: Boolean(process.env.SMS_API_KEY),
+      },
     };
   }
 }

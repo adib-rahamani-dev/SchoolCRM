@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
+import { dispatchParentSms } from "@/lib/sms";
 
 const alertSchema = z.object({
   type: z.literal("alert").optional(),
@@ -38,6 +39,12 @@ const scoreSchema = z.object({
   continuous: z.number().min(0).max(20),
 });
 
+const smsConfigSchema = z.object({
+  type: z.literal("sms_config"),
+  provider: z.enum(["disabled", "kavenegar", "melipayamak"]),
+  senderNumber: z.string().max(30).default(""),
+});
+
 export async function GET() {
   const db = await readSchoolDb();
   return NextResponse.json({
@@ -47,6 +54,7 @@ export async function GET() {
     announcements: db.announcements,
     subjects: db.subjects,
     studentScores: db.studentScores,
+    smsConfig: db.smsConfig,
   });
 }
 
@@ -138,6 +146,24 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, score: newScore });
     }
 
+    if (body?.type === "sms_config") {
+      const parsed = smsConfigSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { ok: false, error: "تنظیمات درگاه پیامک نامعتبر است." },
+          { status: 400 }
+        );
+      }
+      const db = await readSchoolDb();
+      db.smsConfig = {
+        provider: parsed.data.provider,
+        senderNumber: parsed.data.senderNumber,
+        apiKeySet: Boolean(process.env.SMS_API_KEY),
+      };
+      await writeSchoolDb(db);
+      return NextResponse.json({ ok: true, smsConfig: db.smsConfig });
+    }
+
     const parsed = alertSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -147,19 +173,27 @@ export async function POST(request: Request) {
     }
 
     const db = await readSchoolDb();
+    const smsResult = await dispatchParentSms(
+      parsed.data.parentPhone,
+      `اولیای گرامی ${parsed.data.studentName}: ${parsed.data.reason}`,
+      db.smsConfig
+    );
+
     const alert = {
       id: `alt-${Date.now()}`,
       studentId: parsed.data.studentId,
       studentName: parsed.data.studentName,
       parentPhone: parsed.data.parentPhone,
-      reason: parsed.data.reason,
+      reason: `${parsed.data.reason} (${
+        smsResult.mode === "live" ? "ارسال پیامک واقعی" : "ثبت سیستمی"
+      })`,
       sentAt: new Date().toISOString(),
     };
 
     db.parentAlerts = [alert, ...db.parentAlerts].slice(0, 200);
     await writeSchoolDb(db);
 
-    return NextResponse.json({ ok: true, alert });
+    return NextResponse.json({ ok: true, alert, smsResult });
   } catch {
     return NextResponse.json(
       { ok: false, error: "خطا در ذخیره اطلاعات." },

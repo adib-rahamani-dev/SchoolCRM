@@ -14,6 +14,7 @@ import {
   Sun,
   Moon,
   LogOut,
+  KeyRound,
 } from "lucide-react";
 import {
   ASSIGNMENTS,
@@ -78,6 +79,10 @@ export function SchoolCrmApp() {
   >("report-cards");
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
 
   const [staff, setStaff] = useState<StaffMember[]>(STAFF_MEMBERS);
   const [students, setStudents] = useState<Student[]>(STUDENTS);
@@ -188,6 +193,28 @@ export function SchoolCrmApp() {
     await fetch("/api/auth/session", { method: "DELETE" });
     setCurrentUser(null);
     setActiveTab("overview");
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordMsg(null);
+    const res = await fetch("/api/auth/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      setPasswordMsg(data.message);
+      setCurrentPassword("");
+      setNewPassword("");
+      setTimeout(() => {
+        setShowPasswordModal(false);
+        setPasswordMsg(null);
+      }, 1500);
+    } else {
+      setPasswordMsg(data.error || "خطا در تغییر رمز عبور");
+    }
   };
 
   if (!authChecked) {
@@ -346,6 +373,14 @@ export function SchoolCrmApp() {
                   : ROLE_LABELS[currentUser.role]}
               </span>
             </div>
+
+            <button
+              onClick={() => setShowPasswordModal(true)}
+              className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] cursor-pointer"
+              title="تغییر رمز عبور"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
 
             <button
               onClick={toggleDarkMode}
@@ -594,6 +629,63 @@ export function SchoolCrmApp() {
           )}
         </main>
       </div>
+
+      {/* Change Password Modal */}
+      {showPasswordModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleChangePassword}
+            className="card-clean w-full max-w-sm p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">تغییر رمز عبور</h3>
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(false)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">رمز عبور فعلی</label>
+              <input
+                type="password"
+                required
+                dir="ltr"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">
+                رمز عبور جدید (حداقل ۶ کاراکتر)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                dir="ltr"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+              />
+            </div>
+            {passwordMsg && (
+              <div className="p-2.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] font-semibold">
+                {passwordMsg}
+              </div>
+            )}
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer"
+            >
+              ذخیره رمز جدید
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

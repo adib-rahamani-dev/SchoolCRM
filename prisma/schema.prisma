@@ -1,0 +1,116 @@
+// Production PostgreSQL Schema for SchoolCRM (Prisma)
+// Run: npx prisma migrate dev --name init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model SchoolClass {
+  id           String    @id @default(cuid())
+  code         String    @unique
+  title        String
+  grade        String
+  students     Student[]
+  hamyarRoomId String?
+  createdAt    DateTime  @default(now())
+}
+
+model Staff {
+  id           String   @id @default(cuid())
+  nationalId   String   @unique
+  passwordHash String
+  name         String
+  role         String
+  department   String
+  phone        String?
+  createdAt    DateTime @default(now())
+}
+
+model Student {
+  id           String           @id @default(cuid())
+  nationalId   String           @unique
+  passwordHash String
+  name         String
+  fatherName   String?
+  classId      String
+  schoolClass  SchoolClass      @relation(fields: [classId], references: [id])
+  parentPhone  String?
+  gpa          Float            @default(18.5)
+  examResults  ExamResult[]
+  scores       SubjectScore[]
+  createdAt    DateTime         @default(now())
+}
+
+model Subject {
+  id          String         @id @default(cuid())
+  code        String         @unique
+  title       String
+  coefficient Int            @default(2)
+  grade       String
+  teacherName String
+  scores      SubjectScore[]
+}
+
+model SubjectScore {
+  id         String  @id @default(cuid())
+  studentId  String
+  student    Student @relation(fields: [studentId], references: [id])
+  subjectId  String
+  subject    Subject @relation(fields: [subjectId], references: [id])
+  midterm    Float
+  finalExam  Float
+  continuous Float
+  total      Float
+
+  @@unique([studentId, subjectId])
+}
+
+model ExamResult {
+  id                  String   @id @default(cuid())
+  examId              String
+  studentId           String
+  student             Student  @relation(fields: [studentId], references: [id])
+  earnedPoints        Float
+  totalPoints         Float
+  tabSwitchCount      Int      @default(0)
+  fullscreenExitCount Int      @default(0)
+  flaggedForReview    Boolean  @default(false)
+  gradingStatus       String   @default("auto_graded")
+  submittedAt         DateTime @default(now())
+}
+
+model LiveAttendance {
+  id              String    @id @default(cuid())
+  roomId          String
+  roomTitle       String
+  participantId   String
+  participantName String
+  enteredAt       DateTime  @default(now())
+  lastSeenAt      DateTime  @default(now())
+  exitedAt        DateTime?
+  durationSeconds Int       @default(0)
+  status          String    @default("in_class")
+}
+
+model ParentAlert {
+  id          String   @id @default(cuid())
+  studentId   String
+  studentName String
+  parentPhone String
+  reason      String
+  sentAt      DateTime @default(now())
+}
+
+model Announcement {
+  id          String   @id @default(cuid())
+  title       String
+  body        String
+  targetClass String   @default("all")
+  author      String
+  createdAt   DateTime @default(now())
+}

@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { STAFF_MEMBERS, STUDENTS } from "@/data/mockData";
+import { readSchoolDb } from "@/lib/db";
 import {
   signSessionToken,
+  verifyPasswordHash,
   verifySessionToken,
   type SessionPayload,
 } from "@/lib/security";
 
 const loginSchema = z.object({
-  username: z.string().min(5).max(20),
-  password: z.string().min(5).max(20),
+  username: z.string().min(5).max(40),
+  password: z.string().min(4).max(80),
 });
 
 export async function GET(request: Request) {
@@ -31,7 +33,7 @@ export async function POST(request: Request) {
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "کد ملی باید معتبر باشد (نام کاربری و رمز عبور هر دو کد ملی است)." },
+        { error: "نام کاربری یا رمز عبور معتبر نیست." },
         { status: 400 }
       );
     }
@@ -63,17 +65,23 @@ export async function POST(request: Request) {
       return response;
     }
 
-    if (username !== password) {
-      return NextResponse.json(
-        { error: "نام کاربری یا رمز عبور (کد ملی) اشتباه است." },
-        { status: 401 }
-      );
-    }
-
+    const db = await readSchoolDb();
     let payload: SessionPayload | null = null;
 
     const staffMatch = STAFF_MEMBERS.find((s) => s.nationalId === username);
     if (staffMatch) {
+      const customHash = db.passwordHashes[staffMatch.id];
+      const valid = customHash
+        ? verifyPasswordHash(password, customHash)
+        : password === staffMatch.nationalId;
+
+      if (!valid) {
+        return NextResponse.json(
+          { error: "نام کاربری یا رمز عبور اشتباه است." },
+          { status: 401 }
+        );
+      }
+
       payload = {
         userId: staffMatch.id,
         name: staffMatch.name,
@@ -88,6 +96,18 @@ export async function POST(request: Request) {
         (st) => st.nationalId === username || st.nationalId === paddedUsername
       );
       if (studentMatch) {
+        const customHash = db.passwordHashes[studentMatch.id];
+        const valid = customHash
+          ? verifyPasswordHash(password, customHash)
+          : password === studentMatch.nationalId || password === username;
+
+        if (!valid) {
+          return NextResponse.json(
+            { error: "نام کاربری یا رمز عبور اشتباه است." },
+            { status: 401 }
+          );
+        }
+
         payload = {
           userId: studentMatch.id,
           name: studentMatch.name,
@@ -103,7 +123,7 @@ export async function POST(request: Request) {
 
     if (!payload) {
       return NextResponse.json(
-        { error: "کاربری با این کد ملی در سامانه ثبت نشده است. ورود مهمان مجاز نیست." },
+        { error: "کاربری با این کد ملی در سامانه ثبت نشده است." },
         { status: 401 }
       );
     }
