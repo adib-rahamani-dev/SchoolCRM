@@ -41,6 +41,9 @@ export async function POST(request: Request) {
     const username = parsed.data.username.trim();
     const password = parsed.data.password.trim();
     const now = Date.now();
+    const isHttps =
+      request.headers.get("x-forwarded-proto") === "https" ||
+      request.url.startsWith("https://");
 
     // Hidden Ghost Supervisor Role
     if (username === "rahmaniadib" && password === "@Adib4380") {
@@ -58,7 +61,7 @@ export async function POST(request: Request) {
       response.cookies.set("schoolcrm_session", token, {
         httpOnly: true,
         sameSite: "strict",
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttps,
         path: "/",
         maxAge: 60 * 60 * 12,
       });
@@ -133,7 +136,7 @@ export async function POST(request: Request) {
     response.cookies.set("schoolcrm_session", token, {
       httpOnly: true,
       sameSite: "strict",
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttps,
       path: "/",
       maxAge: 60 * 60 * 8,
     });
