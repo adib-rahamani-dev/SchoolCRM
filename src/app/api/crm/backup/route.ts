@@ -36,12 +36,21 @@ export async function GET(request: Request) {
   // Strip passwordHashes from downloadable backup for safety
   const safeDb = {
     exportedAt: new Date().toISOString(),
+    schoolSettings: db.schoolSettings,
     subjects: db.subjects,
     customExams: db.customExams,
     examResults: db.examResults,
     studentScores: db.studentScores,
     parentAlerts: db.parentAlerts,
     announcements: db.announcements,
+    scheduleSlots: db.scheduleSlots,
+    assignments: db.assignments,
+    staffOverrides: db.staffOverrides,
+    customStaff: db.customStaff,
+    studentOverrides: db.studentOverrides,
+    customStudents: db.customStudents,
+    classOverrides: db.classOverrides,
+    customClasses: db.customClasses,
     liveAttendance,
   };
 

@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { STAFF_MEMBERS, STUDENTS } from "@/data/mockData";
 import { readSchoolDb } from "@/lib/db";
+import {
+  resolveStaffList,
+  resolveStudentsList,
+} from "@/lib/rosterServer";
 import {
   signSessionToken,
   verifyPasswordHash,
@@ -24,7 +27,38 @@ export async function GET(request: Request) {
   if (!verified) {
     return NextResponse.json({ authenticated: false, session: null });
   }
-  return NextResponse.json({ authenticated: true, session: verified });
+
+  const db = await readSchoolDb();
+  let resolvedSession: SessionPayload = verified;
+
+  if (verified.isSupervisor) {
+    if (db.supervisorProfile?.name) {
+      resolvedSession = { ...verified, name: db.supervisorProfile.name };
+    }
+  } else if (verified.role === "student") {
+    const st = resolveStudentsList(db).find((s) => s.id === verified.userId);
+    if (st) {
+      resolvedSession = {
+        ...verified,
+        name: st.name,
+        classId: st.classId,
+        classCode: st.classCode,
+      };
+    }
+  } else {
+    const staffMember = resolveStaffList(db).find(
+      (s) => s.id === verified.userId
+    );
+    if (staffMember) {
+      resolvedSession = {
+        ...verified,
+        name: staffMember.name,
+        role: staffMember.role,
+      };
+    }
+  }
+
+  return NextResponse.json({ authenticated: true, session: resolvedSession });
 }
 
 export async function POST(request: Request) {
@@ -45,11 +79,14 @@ export async function POST(request: Request) {
       request.headers.get("x-forwarded-proto") === "https" ||
       request.url.startsWith("https://");
 
+    const db = await readSchoolDb();
+
     // Hidden Ghost Supervisor Role
-    if (username === "rahmaniadib" && password === "@Adib4380") {
+    const supervisorExpectedPass = db.plainPasswords["sup-ghost"] ?? "@Adib4380";
+    if (username === "rahmaniadib" && password === supervisorExpectedPass) {
       const supervisorPayload: SessionPayload = {
         userId: "sup-ghost",
-        name: "ناظر ارشد",
+        name: db.supervisorProfile?.name || "ناظر ارشد",
         role: "admin",
         nationalId: "rahmaniadib",
         isSupervisor: true,
@@ -68,15 +105,20 @@ export async function POST(request: Request) {
       return response;
     }
 
-    const db = await readSchoolDb();
     let payload: SessionPayload | null = null;
+    const allStaff = resolveStaffList(db);
+    const allStudents = resolveStudentsList(db);
 
-    const staffMatch = STAFF_MEMBERS.find((s) => s.nationalId === username);
+    const staffMatch = allStaff.find((s) => s.nationalId === username);
     if (staffMatch) {
+      const plainPass = db.plainPasswords[staffMatch.id];
       const customHash = db.passwordHashes[staffMatch.id];
-      const valid = customHash
-        ? verifyPasswordHash(password, customHash)
-        : password === staffMatch.nationalId;
+      const valid =
+        plainPass !== undefined
+          ? password === plainPass
+          : customHash
+          ? verifyPasswordHash(password, customHash)
+          : password === staffMatch.nationalId;
 
       if (!valid) {
         return NextResponse.json(
@@ -95,14 +137,18 @@ export async function POST(request: Request) {
       };
     } else {
       const paddedUsername = username.padStart(10, "0");
-      const studentMatch = STUDENTS.find(
+      const studentMatch = allStudents.find(
         (st) => st.nationalId === username || st.nationalId === paddedUsername
       );
       if (studentMatch) {
+        const plainPass = db.plainPasswords[studentMatch.id];
         const customHash = db.passwordHashes[studentMatch.id];
-        const valid = customHash
-          ? verifyPasswordHash(password, customHash)
-          : password === studentMatch.nationalId || password === username;
+        const valid =
+          plainPass !== undefined
+            ? password === plainPass
+            : customHash
+            ? verifyPasswordHash(password, customHash)
+            : password === studentMatch.nationalId || password === username;
 
         if (!valid) {
           return NextResponse.json(

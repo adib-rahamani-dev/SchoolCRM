@@ -12,6 +12,11 @@ import {
   FolderOpen,
   FileCheck2,
   Clock,
+  Pencil,
+  Trash2,
+  KeyRound,
+  Loader2,
+  Mail,
 } from "lucide-react";
 import type { SchoolClass, StaffMember, Student } from "@/types/crm";
 import type { UserRole } from "@/lib/security";
@@ -22,25 +27,48 @@ interface PeopleAndClassesPanelProps {
   classes: SchoolClass[];
   staff: StaffMember[];
   students: Student[];
-  onAddStaff: (member: StaffMember) => void;
-  onAddStudent: (student: Student) => void;
-  onAddClass?: (cls: SchoolClass) => void;
+  staffPasswords?: Record<string, string>;
+  studentPasswords?: Record<string, string>;
+  currentRole: UserRole;
+  currentUserId: string;
+  isGhostMode?: boolean;
+  onSendLetterTo?: (person: { id: string; name: string }) => void;
+  onRosterAction: (
+    payload: Record<string, unknown>,
+    successMsg: string
+  ) => Promise<boolean>;
+  onAddStaff: (member: StaffMember) => Promise<void> | void;
+  onAddStudent: (student: Student) => Promise<void> | void;
+  onAddClass?: (cls: SchoolClass) => Promise<void> | void;
 }
 
 export function PeopleAndClassesPanel({
   classes,
   staff,
   students,
+  staffPasswords = {},
+  studentPasswords = {},
+  currentRole,
+  currentUserId,
+  isGhostMode = false,
+  onSendLetterTo,
+  onRosterAction,
   onAddStaff,
   onAddStudent,
   onAddClass,
 }: PeopleAndClassesPanelProps) {
+  const isAdmin = currentRole === "admin";
+  const canManageStudentsAndClasses =
+    currentRole === "admin" || currentRole === "deputy";
+
   const [subTab, setSubTab] = useState<"classes" | "staff" | "students">(
     "classes"
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [classFilter, setClassFilter] = useState("all");
+  const [staffRoleFilter, setStaffRoleFilter] = useState<"all" | UserRole>("all");
   const [showAddModal, setShowAddModal] = useState(false);
+  const [savingCreate, setSavingCreate] = useState(false);
 
   // Dossier / Class Inspection Modals
   const [dossierStudent, setDossierStudent] = useState<Student | null>(null);
@@ -53,11 +81,59 @@ export function PeopleAndClassesPanel({
     LiveAttendanceRecord[]
   >([]);
 
+  // Edit Staff Modal State (Admin only)
+  const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
+  const [editStaffName, setEditStaffName] = useState("");
+  const [editStaffRole, setEditStaffRole] = useState<UserRole>("teacher");
+  const [editStaffRoleTitle, setEditStaffRoleTitle] = useState("");
+  const [editStaffDept, setEditStaffDept] = useState("");
+  const [editStaffPhone, setEditStaffPhone] = useState("");
+  const [editStaffStatus, setEditStaffStatus] = useState<"active" | "on_leave">(
+    "active"
+  );
+  const [editStaffClasses, setEditStaffClasses] = useState("");
+  const [editStaff2FA, setEditStaff2FA] = useState(true);
+  const [editStaffNewPass, setEditStaffNewPass] = useState("");
+  const [savingStaffEdit, setSavingStaffEdit] = useState(false);
+  const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(
+    null
+  );
+
+  // Edit Student Modal State
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [editStdName, setEditStdName] = useState("");
+  const [editStdClassId, setEditStdClassId] = useState("");
+  const [editStdParentPhone, setEditStdParentPhone] = useState("");
+  const [editStdGpa, setEditStdGpa] = useState("18.5");
+  const [editStdDiscipline, setEditStdDiscipline] = useState("20");
+  const [editStdTuitionStatus, setEditStdTuitionStatus] = useState<
+    "paid" | "partial" | "overdue"
+  >("paid");
+  const [editStdTuitionPct, setEditStdTuitionPct] = useState("100");
+  const [editStdNewPass, setEditStdNewPass] = useState("");
+  const [savingStudentEdit, setSavingStudentEdit] = useState(false);
+  const [confirmDeleteStdId, setConfirmDeleteStdId] = useState<string | null>(
+    null
+  );
+
+  // Edit Class Modal State
+  const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
+  const [editClsTitle, setEditClsTitle] = useState("");
+  const [editClsGrade, setEditClsGrade] = useState("دهم");
+  const [editClsField, setEditClsField] = useState("متوسطه");
+  const [editClsTeacher, setEditClsTeacher] = useState("");
+  const [editClsCapacity, setEditClsCapacity] = useState("35");
+  const [editClsRoom, setEditClsRoom] = useState("");
+  const [savingClassEdit, setSavingClassEdit] = useState(false);
+  const [confirmDeleteClsId, setConfirmDeleteClsId] = useState<string | null>(
+    null
+  );
+
   // Add form state
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("teacher");
   const [newRoleTitle, setNewRoleTitle] = useState("دبیر تخصصی");
-  const [newDepartment, setNewDepartment] = useState("دبیران");
+  const newDepartment = "دبیران";
   const [newPhone, setNewPhone] = useState("");
   const [newNationalId, setNewNationalId] = useState("");
   const [newClassId, setNewClassId] = useState(classes[0]?.id || "cls-101a");
@@ -90,73 +166,327 @@ export function PeopleAndClassesPanel({
     }
   };
 
+  const openStaffEditor = (member: StaffMember) => {
+    setEditingStaff(member);
+    setEditStaffName(member.name);
+    setEditStaffRole(member.role);
+    setEditStaffRoleTitle(member.roleTitle);
+    setEditStaffDept(member.department);
+    setEditStaffPhone(member.phone);
+    setEditStaffStatus(member.status);
+    setEditStaffClasses(member.assignedClasses.join("، "));
+    setEditStaff2FA(member.twoFactorEnabled);
+    setEditStaffNewPass("");
+    setConfirmDeleteStaffId(null);
+  };
+
+  const openStudentEditor = (student: Student) => {
+    setEditingStudent(student);
+    setEditStdName(student.name);
+    setEditStdClassId(student.classId);
+    setEditStdParentPhone(student.parentPhone);
+    setEditStdGpa(String(student.gpa));
+    setEditStdDiscipline(String(student.disciplineScore));
+    setEditStdTuitionStatus(student.tuitionStatus);
+    setEditStdTuitionPct(String(student.tuitionPaidPercent));
+    setEditStdNewPass("");
+    setConfirmDeleteStdId(null);
+  };
+
+  const openClassEditor = (cls: SchoolClass) => {
+    setEditingClass(cls);
+    setEditClsTitle(cls.title);
+    setEditClsGrade(cls.grade);
+    setEditClsField(cls.field);
+    setEditClsTeacher(cls.homeroomTeacher);
+    setEditClsCapacity(String(cls.capacity));
+    setEditClsRoom(cls.roomNumber);
+    setConfirmDeleteClsId(null);
+  };
+
   const clean = (str: string) => str.replace(/[<>]/g, "").trim();
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (subTab === "classes") {
-      const code = clean(newClassTitle).toUpperCase();
-      if (!code) return;
-      onAddClass?.({
-        id: `cls-${Date.now()}`,
-        code,
-        title: code,
-        grade: newClassGrade,
-        field: "متوسطه",
-        homeroomTeacher: "دبیر مربوطه",
-        studentCount: 0,
-        capacity: 35,
-        roomNumber: `کلاس ${code}`,
-        avgGpa: 18.5,
-        attendanceRate: 100,
-      });
-      setNewClassTitle("");
+    if (savingCreate) return;
+    setSavingCreate(true);
+    try {
+      if (subTab === "classes") {
+        const code = clean(newClassTitle).toUpperCase();
+        if (!code) return;
+        await onAddClass?.({
+          id: `cls-${Date.now()}`,
+          code,
+          title: code,
+          grade: newClassGrade,
+          field: "متوسطه",
+          homeroomTeacher: "دبیر مربوطه",
+          studentCount: 0,
+          capacity: 35,
+          roomNumber: `کلاس ${code}`,
+          avgGpa: 18.5,
+          attendanceRate: 100,
+        });
+        setNewClassTitle("");
+        setShowAddModal(false);
+        return;
+      }
+
+      const safeName = clean(newName);
+      if (!safeName || safeName.length < 2) return;
+
+      if (subTab === "staff") {
+        await onAddStaff({
+          id: `st-${Date.now()}`,
+          name: safeName,
+          role: newRole,
+          roleTitle: clean(newRoleTitle) || "کادر آموزشی",
+          department: clean(newDepartment) || "دبیران",
+          phone: clean(newPhone) || "09120000000",
+          nationalId: clean(newNationalId) || "0011223344",
+          status: "active",
+          assignedClasses: ["همه"],
+          twoFactorEnabled: true,
+        });
+      } else if (subTab === "students") {
+        const targetClass =
+          classes.find((c) => c.id === newClassId) || classes[0];
+        const nid = clean(newNationalId) || "0459988776";
+        await onAddStudent({
+          id: `std-${Date.now()}`,
+          studentCode: nid,
+          name: safeName,
+          nationalId: nid,
+          classId: targetClass.id,
+          classCode: targetClass.code,
+          className: targetClass.title,
+          grade: targetClass.grade,
+          parentPhone: clean(newPhone) || "09120000000",
+          gpa: 18.5,
+          attendanceRate: 100,
+          disciplineScore: 20,
+          tuitionStatus: "paid",
+          tuitionPaidPercent: 100,
+        });
+      }
+
+      setNewName("");
+      setNewPhone("");
+      setNewNationalId("");
       setShowAddModal(false);
+    } finally {
+      setSavingCreate(false);
+    }
+  };
+
+  const handleSaveStaffEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStaff || savingStaffEdit) return;
+    const safeName = clean(editStaffName);
+    if (safeName.length < 2) return;
+    setSavingStaffEdit(true);
+    try {
+      const assigned = editStaffClasses
+        .split(/[،,]/)
+        .map((s) => clean(s))
+        .filter(Boolean);
+
+      const ok = await onRosterAction(
+        {
+          action: "update_staff",
+          id: editingStaff.id,
+          name: safeName,
+          role: editStaffRole,
+          roleTitle: clean(editStaffRoleTitle) || editingStaff.roleTitle,
+          department: clean(editStaffDept) || editingStaff.department,
+          phone: clean(editStaffPhone) || editingStaff.phone,
+          status: editStaffStatus,
+          assignedClasses: assigned.length > 0 ? assigned : ["همه"],
+          twoFactorEnabled: editStaff2FA,
+        },
+        `مشخصات «${safeName}» با موفقیت بروزرسانی شد.`
+      );
+      if (ok) {
+        setEditingStaff(null);
+      }
+    } finally {
+      setSavingStaffEdit(false);
+    }
+  };
+
+  const handleResetStaffPassword = async (member: StaffMember) => {
+    setSavingStaffEdit(true);
+    try {
+      await onRosterAction(
+        { action: "reset_staff_password", id: member.id },
+        `رمز عبور «${member.name}» به کد پرسنلی بازنشانی شد.`
+      );
+    } finally {
+      setSavingStaffEdit(false);
+    }
+  };
+
+  const handleSetStaffPassword = async (member: StaffMember) => {
+    const pass = editStaffNewPass.trim();
+    if (pass.length < 4 || savingStaffEdit) return;
+    setSavingStaffEdit(true);
+    try {
+      const ok = await onRosterAction(
+        { action: "set_staff_password", id: member.id, newPassword: pass },
+        `رمز عبور «${member.name}» با موفقیت تغییر یافت.`
+      );
+      if (ok) setEditStaffNewPass("");
+    } finally {
+      setSavingStaffEdit(false);
+    }
+  };
+
+  const handleDeleteStaff = async (member: StaffMember) => {
+    if (confirmDeleteStaffId !== member.id) {
+      setConfirmDeleteStaffId(member.id);
       return;
     }
-
-    const safeName = clean(newName);
-    if (!safeName || safeName.length < 3) return;
-
-    if (subTab === "staff") {
-      onAddStaff({
-        id: `st-${Date.now()}`,
-        name: safeName,
-        role: newRole,
-        roleTitle: clean(newRoleTitle) || "کادر آموزشی",
-        department: clean(newDepartment) || "دبیران",
-        phone: clean(newPhone) || "09120000000",
-        nationalId: clean(newNationalId) || "0011223344",
-        status: "active",
-        assignedClasses: ["همه"],
-        twoFactorEnabled: true,
-      });
-    } else if (subTab === "students") {
-      const targetClass =
-        classes.find((c) => c.id === newClassId) || classes[0];
-      const nid = clean(newNationalId) || "0459988776";
-      onAddStudent({
-        id: `std-${Date.now()}`,
-        studentCode: nid,
-        name: safeName,
-        nationalId: nid,
-        classId: targetClass.id,
-        classCode: targetClass.code,
-        className: targetClass.title,
-        grade: targetClass.grade,
-        parentPhone: clean(newPhone) || "09120000000",
-        gpa: 18.5,
-        attendanceRate: 100,
-        disciplineScore: 20,
-        tuitionStatus: "paid",
-        tuitionPaidPercent: 100,
-      });
+    setSavingStaffEdit(true);
+    try {
+      const ok = await onRosterAction(
+        { action: "delete_staff", id: member.id },
+        `«${member.name}» از فهرست کادر حذف شد.`
+      );
+      if (ok) {
+        setEditingStaff(null);
+        setConfirmDeleteStaffId(null);
+      }
+    } finally {
+      setSavingStaffEdit(false);
     }
+  };
 
-    setNewName("");
-    setNewPhone("");
-    setNewNationalId("");
-    setShowAddModal(false);
+  const handleSaveStudentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent || savingStudentEdit) return;
+    const safeName = clean(editStdName);
+    if (safeName.length < 2) return;
+    setSavingStudentEdit(true);
+    try {
+      const ok = await onRosterAction(
+        {
+          action: "update_student",
+          id: editingStudent.id,
+          name: safeName,
+          classId: editStdClassId,
+          parentPhone: clean(editStdParentPhone),
+          gpa: Math.min(20, Math.max(0, Number(editStdGpa) || 18.5)),
+          disciplineScore: Math.min(
+            20,
+            Math.max(0, Number(editStdDiscipline) || 20)
+          ),
+          tuitionStatus: editStdTuitionStatus,
+          tuitionPaidPercent: Math.min(
+            100,
+            Math.max(0, Number(editStdTuitionPct) || 0)
+          ),
+        },
+        `پرونده «${safeName}» بروزرسانی شد.`
+      );
+      if (ok) {
+        setEditingStudent(null);
+      }
+    } finally {
+      setSavingStudentEdit(false);
+    }
+  };
+
+  const handleResetStudentPassword = async (st: Student) => {
+    setSavingStudentEdit(true);
+    try {
+      await onRosterAction(
+        { action: "reset_student_password", id: st.id },
+        `رمز عبور «${st.name}» به کد ملی بازنشانی شد.`
+      );
+    } finally {
+      setSavingStudentEdit(false);
+    }
+  };
+
+  const handleSetStudentPassword = async (st: Student) => {
+    const pass = editStdNewPass.trim();
+    if (pass.length < 4 || savingStudentEdit) return;
+    setSavingStudentEdit(true);
+    try {
+      const ok = await onRosterAction(
+        { action: "set_student_password", id: st.id, newPassword: pass },
+        `رمز عبور «${st.name}» با موفقیت تغییر یافت.`
+      );
+      if (ok) setEditStdNewPass("");
+    } finally {
+      setSavingStudentEdit(false);
+    }
+  };
+
+  const handleDeleteStudent = async (st: Student) => {
+    if (confirmDeleteStdId !== st.id) {
+      setConfirmDeleteStdId(st.id);
+      return;
+    }
+    setSavingStudentEdit(true);
+    try {
+      const ok = await onRosterAction(
+        { action: "delete_student", id: st.id },
+        `پرونده «${st.name}» حذف شد.`
+      );
+      if (ok) {
+        setEditingStudent(null);
+        setConfirmDeleteStdId(null);
+      }
+    } finally {
+      setSavingStudentEdit(false);
+    }
+  };
+
+  const handleSaveClassEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClass || savingClassEdit) return;
+    setSavingClassEdit(true);
+    try {
+      const ok = await onRosterAction(
+        {
+          action: "update_class",
+          id: editingClass.id,
+          title: clean(editClsTitle) || editingClass.title,
+          grade: editClsGrade,
+          field: clean(editClsField) || editingClass.field,
+          homeroomTeacher: clean(editClsTeacher) || "دبیر مربوطه",
+          capacity: Math.min(100, Math.max(5, Number(editClsCapacity) || 35)),
+          roomNumber: clean(editClsRoom) || editingClass.roomNumber,
+        },
+        `مشخصات کلاس «${editClsTitle}» بروزرسانی شد.`
+      );
+      if (ok) {
+        setEditingClass(null);
+      }
+    } finally {
+      setSavingClassEdit(false);
+    }
+  };
+
+  const handleDeleteClass = async (cls: SchoolClass) => {
+    if (confirmDeleteClsId !== cls.id) {
+      setConfirmDeleteClsId(cls.id);
+      return;
+    }
+    setSavingClassEdit(true);
+    try {
+      const ok = await onRosterAction(
+        { action: "delete_class", id: cls.id },
+        `کلاس «${cls.title}» حذف شد.`
+      );
+      if (ok) {
+        setEditingClass(null);
+        setConfirmDeleteClsId(null);
+      }
+    } finally {
+      setSavingClassEdit(false);
+    }
   };
 
   const filteredClasses = useMemo(
@@ -164,20 +494,25 @@ export function PeopleAndClassesPanel({
       classes.filter(
         (c) =>
           c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          c.grade.includes(searchQuery)
+          c.grade.includes(searchQuery) ||
+          c.homeroomTeacher.includes(searchQuery)
       ),
     [classes, searchQuery]
   );
 
   const filteredStaff = useMemo(
     () =>
-      staff.filter(
-        (s) =>
+      staff.filter((s) => {
+        const matchesRole =
+          staffRoleFilter === "all" || s.role === staffRoleFilter;
+        const matchesQuery =
+          !searchQuery ||
           s.name.includes(searchQuery) ||
           s.nationalId.includes(searchQuery) ||
-          s.roleTitle.includes(searchQuery)
-      ),
-    [staff, searchQuery]
+          s.roleTitle.includes(searchQuery);
+        return matchesRole && matchesQuery;
+      }),
+    [staff, staffRoleFilter, searchQuery]
   );
 
   const filteredStudents = useMemo(
@@ -236,6 +571,21 @@ export function PeopleAndClassesPanel({
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {subTab === "staff" && (
+            <select
+              value={staffRoleFilter}
+              onChange={(e) =>
+                setStaffRoleFilter(e.target.value as "all" | UserRole)
+              }
+              className="px-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
+            >
+              <option value="all">همه نقش‌ها</option>
+              <option value="admin">مدیر کل</option>
+              <option value="deputy">معاون</option>
+              <option value="teacher">دبیر</option>
+            </select>
+          )}
+
           {subTab === "students" && (
             <select
               value={classFilter}
@@ -262,17 +612,19 @@ export function PeopleAndClassesPanel({
             />
           </div>
 
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            {subTab === "classes"
-              ? "افزودن کلاس"
-              : subTab === "staff"
-              ? "افزودن دبیر/کادر"
-              : "ثبت‌نام دانش‌آموز"}
-          </button>
+          {(subTab !== "staff" || isAdmin) && (
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {subTab === "classes"
+                ? "افزودن کلاس"
+                : subTab === "staff"
+                ? "افزودن دبیر/کادر"
+                : "ثبت‌نام دانش‌آموز"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -292,23 +644,38 @@ export function PeopleAndClassesPanel({
                     <p className="text-xs text-[#6B7280] mt-1">
                       پایه {cls.grade} • {cls.roomNumber}
                     </p>
+                    <p className="text-[11px] text-[#6B7280] mt-0.5">
+                      دبیر راهنما: {cls.homeroomTeacher}
+                    </p>
                   </div>
                   <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0F766E]/10 text-[#0F766E] tabular-nums">
-                    {count} دانش‌آموز
+                    {count} / {cls.capacity} نفر
                   </span>
                 </div>
 
-                <div className="pt-3 border-t border-[#E8EAEF] flex items-center justify-between text-xs">
+                <div className="pt-3 border-t border-[#E8EAEF] flex items-center justify-between text-xs gap-2">
                   <span className="text-[#6B7280] tabular-nums">
                     حضور: {cls.attendanceRate}%
                   </span>
-                  <button
-                    onClick={() => setInspectedClass(cls)}
-                    className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
-                    مشاهده لیست کلاس
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {canManageStudentsAndClasses && (
+                      <button
+                        onClick={() => openClassEditor(cls)}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        title="ویرایش کلاس"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-[#0F766E]" />
+                        ویرایش
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setInspectedClass(cls)}
+                      className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                      لیست کلاس
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -325,32 +692,67 @@ export function PeopleAndClassesPanel({
                 <th className="py-3.5 px-4 font-semibold">نام و نام خانوادگی</th>
                 <th className="py-3.5 px-4 font-semibold">کد پرسنلی / کاربری</th>
                 <th className="py-3.5 px-4 font-semibold">سمت / کلاس</th>
-                <th className="py-3.5 px-4 font-semibold">امنیت</th>
-                <th className="py-3.5 px-4 font-semibold">پرونده</th>
+                <th className="py-3.5 px-4 font-semibold">امنیت و وضعیت</th>
+                <th className="py-3.5 px-4 font-semibold">عملیات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E8EAEF]">
               {filteredStaff.map((member) => (
                 <tr key={member.id} className="hover:bg-[#F8F9FB]">
-                  <td className="py-3 px-4 font-bold">{member.name}</td>
+                  <td className="py-3 px-4 font-bold">
+                    <span>{member.name}</span>
+                    {!isGhostMode && member.id === currentUserId && (
+                      <span className="mr-1.5 px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px]">
+                        شما
+                      </span>
+                    )}
+                  </td>
                   <td className="py-3 px-4 font-mono text-[#6B7280]" dir="ltr">
                     {member.nationalId}
                   </td>
                   <td className="py-3 px-4 text-[#6B7280]">{member.roleTitle}</td>
                   <td className="py-3 px-4">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 font-semibold">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+                        member.status === "active"
+                          ? "bg-emerald-500/10 text-emerald-600"
+                          : "bg-amber-500/10 text-amber-600"
+                      }`}
+                    >
                       <Shield className="w-3 h-3" />
-                      فعال
+                      {member.status === "active" ? "فعال" : "مرخصی"}
                     </span>
                   </td>
                   <td className="py-3 px-4">
-                    <button
-                      onClick={() => setDossierStaff(member)}
-                      className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
-                      پرونده
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {isAdmin && (
+                        <button
+                          onClick={() => openStaffEditor(member)}
+                          className="px-3 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          ویرایش
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setDossierStaff(member)}
+                        className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                        پرونده
+                      </button>
+                      {onSendLetterTo && (
+                        <button
+                          onClick={() =>
+                            onSendLetterTo({ id: member.id, name: member.name })
+                          }
+                          className="p-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                          title="ارسال نامه فوری تمام‌صفحه"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -369,7 +771,7 @@ export function PeopleAndClassesPanel({
                 <th className="py-3.5 px-4 font-semibold">نام دانش‌آموز</th>
                 <th className="py-3.5 px-4 font-semibold">کلاس</th>
                 <th className="py-3.5 px-4 font-semibold">معدل</th>
-                <th className="py-3.5 px-4 font-semibold">پرونده</th>
+                <th className="py-3.5 px-4 font-semibold">عملیات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E8EAEF]">
@@ -386,13 +788,38 @@ export function PeopleAndClassesPanel({
                     {student.gpa.toFixed(2)}
                   </td>
                   <td className="py-3 px-4">
-                    <button
-                      onClick={() => openStudentDossier(student)}
-                      className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
-                      پرونده
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {canManageStudentsAndClasses && (
+                        <button
+                          onClick={() => openStudentEditor(student)}
+                          className="px-3 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          ویرایش
+                        </button>
+                      )}
+                      <button
+                        onClick={() => openStudentDossier(student)}
+                        className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
+                        پرونده
+                      </button>
+                      {onSendLetterTo && (
+                        <button
+                          onClick={() =>
+                            onSendLetterTo({
+                              id: student.id,
+                              name: student.name,
+                            })
+                          }
+                          className="p-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                          title="ارسال نامه فوری تمام‌صفحه"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -438,15 +865,28 @@ export function PeopleAndClassesPanel({
                         ({st.nationalId})
                       </span>
                     </div>
-                    <button
-                      onClick={() => {
-                        setInspectedClass(null);
-                        openStudentDossier(st);
-                      }}
-                      className="px-3 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-semibold cursor-pointer"
-                    >
-                      پرونده
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {canManageStudentsAndClasses && (
+                        <button
+                          onClick={() => {
+                            setInspectedClass(null);
+                            openStudentEditor(st);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#F4F5F7] font-semibold cursor-pointer"
+                        >
+                          ویرایش
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          setInspectedClass(null);
+                          openStudentDossier(st);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-semibold cursor-pointer"
+                      >
+                        پرونده
+                      </button>
+                    </div>
                   </div>
                 ))}
             </div>
@@ -467,12 +907,27 @@ export function PeopleAndClassesPanel({
                   کلاس {dossierStudent.classCode} • پایه {dossierStudent.grade}
                 </p>
               </div>
-              <button
-                onClick={() => setDossierStudent(null)}
-                className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canManageStudentsAndClasses && (
+                  <button
+                    onClick={() => {
+                      const target = dossierStudent;
+                      setDossierStudent(null);
+                      openStudentEditor(target);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    ویرایش پرونده
+                  </button>
+                )}
+                <button
+                  onClick={() => setDossierStudent(null)}
+                  className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF]">
@@ -580,13 +1035,568 @@ export function PeopleAndClassesPanel({
                 <span className="font-bold">{dossierStaff.department}</span>
               </div>
               <div>
+                <span className="text-[#6B7280]">شماره تماس: </span>
+                <span className="font-mono font-bold" dir="ltr">
+                  {dossierStaff.phone}
+                </span>
+              </div>
+              <div>
                 <span className="text-[#6B7280]">کلاس‌ها: </span>
                 <span className="font-bold">
                   {dossierStaff.assignedClasses.join("، ")}
                 </span>
               </div>
             </div>
+            {isAdmin && (
+              <div className="flex justify-end">
+                <button
+                  onClick={() => {
+                    const target = dossierStaff;
+                    setDossierStaff(null);
+                    openStaffEditor(target);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  ویرایش مشخصات این عضو
+                </button>
+              </div>
+            )}
           </div>
+        </div>
+      )}
+
+      {/* Edit Staff Modal (Admin Only) */}
+      {editingStaff && isAdmin && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveStaffEdit}
+            className="card-clean w-full max-w-md p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">
+                ویرایش مشخصات کادر — {editingStaff.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">
+                نام و نام خانوادگی
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={editStaffName}
+                onChange={(e) => setEditStaffName(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">نقش دسترسی</label>
+                <select
+                  value={editStaffRole}
+                  onChange={(e) => setEditStaffRole(e.target.value as UserRole)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="teacher">دبیر</option>
+                  <option value="deputy">معاون آموزشی</option>
+                  <option value="admin">مدیر کل</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">وضعیت فعالیت</label>
+                <select
+                  value={editStaffStatus}
+                  onChange={(e) =>
+                    setEditStaffStatus(e.target.value as "active" | "on_leave")
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="active">فعال</option>
+                  <option value="on_leave">مرخصی / غیرفعال</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">عنوان سمت</label>
+                <input
+                  type="text"
+                  value={editStaffRoleTitle}
+                  onChange={(e) => setEditStaffRoleTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">گروه / بخش</label>
+                <input
+                  type="text"
+                  value={editStaffDept}
+                  onChange={(e) => setEditStaffDept(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">شماره تماس</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStaffPhone}
+                  onChange={(e) => setEditStaffPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">کلاس‌ها (با کاما)</label>
+                <input
+                  type="text"
+                  value={editStaffClasses}
+                  onChange={(e) => setEditStaffClasses(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={editStaff2FA}
+                onChange={(e) => setEditStaff2FA(e.target.checked)}
+                className="accent-[#0F766E]"
+              />
+              <span className="font-semibold">تایید دومرحله‌ای (2FA) فعال باشد</span>
+            </label>
+
+            <div className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold inline-flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#0F766E]" />
+                  رمز عبور فعلی (ساده)
+                </span>
+                <span className="font-mono font-bold text-[#0F766E]" dir="ltr">
+                  {staffPasswords[editingStaff.id] || editingStaff.nationalId}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStaffNewPass}
+                  onChange={(e) => setEditStaffNewPass(e.target.value)}
+                  placeholder="رمز جدید (حداقل ۴ کاراکتر)"
+                  className="flex-1 px-3 py-2 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={savingStaffEdit || editStaffNewPass.trim().length < 4}
+                  onClick={() => handleSetStaffPassword(editingStaff)}
+                  className="px-3 py-2 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  تغییر رمز
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E8EAEF]">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={savingStaffEdit}
+                  onClick={() => handleResetStaffPassword(editingStaff)}
+                  className="px-3 py-2 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  title="بازنشانی رمز عبور به کد پرسنلی"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  ریست رمز
+                </button>
+                {editingStaff.id !== currentUserId && (
+                  <button
+                    type="button"
+                    disabled={savingStaffEdit}
+                    onClick={() => handleDeleteStaff(editingStaff)}
+                    className={`px-3 py-2 rounded-xl font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                      confirmDeleteStaffId === editingStaff.id
+                        ? "bg-rose-600 text-white"
+                        : "bg-rose-50 text-rose-600 hover:bg-rose-100"
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {confirmDeleteStaffId === editingStaff.id
+                      ? "تایید حذف"
+                      : "حذف"}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingStaff(null)}
+                  className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStaffEdit}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {savingStaffEdit && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {savingStaffEdit ? "در حال بروزرسانی..." : "ذخیره تغییرات"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Student Modal */}
+      {editingStudent && canManageStudentsAndClasses && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveStudentEdit}
+            className="card-clean w-full max-w-md p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">
+                ویرایش دانش‌آموز — {editingStudent.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">
+                نام و نام خانوادگی
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={editStdName}
+                onChange={(e) => setEditStdName(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">کلاس</label>
+                <select
+                  value={editStdClassId}
+                  onChange={(e) => setEditStdClassId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title} ({c.grade})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">تلفن ولی</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStdParentPhone}
+                  onChange={(e) => setEditStdParentPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">معدل کل</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={20}
+                  value={editStdGpa}
+                  onChange={(e) => setEditStdGpa(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">نمره انضباط</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={20}
+                  value={editStdDiscipline}
+                  onChange={(e) => setEditStdDiscipline(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">وضعیت شهریه</label>
+                <select
+                  value={editStdTuitionStatus}
+                  onChange={(e) =>
+                    setEditStdTuitionStatus(
+                      e.target.value as "paid" | "partial" | "overdue"
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="paid">تسویه کامل</option>
+                  <option value="partial">اقساطی</option>
+                  <option value="overdue">نیازمند پیگیری</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">درصد پرداخت</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editStdTuitionPct}
+                  onChange={(e) => setEditStdTuitionPct(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold inline-flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#0F766E]" />
+                  رمز عبور فعلی (ساده)
+                </span>
+                <span className="font-mono font-bold text-[#0F766E]" dir="ltr">
+                  {studentPasswords[editingStudent.id] || editingStudent.nationalId}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStdNewPass}
+                  onChange={(e) => setEditStdNewPass(e.target.value)}
+                  placeholder="رمز جدید (حداقل ۴ کاراکتر)"
+                  className="flex-1 px-3 py-2 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={savingStudentEdit || editStdNewPass.trim().length < 4}
+                  onClick={() => handleSetStudentPassword(editingStudent)}
+                  className="px-3 py-2 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  تغییر رمز
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E8EAEF]">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={savingStudentEdit}
+                  onClick={() => handleResetStudentPassword(editingStudent)}
+                  className="px-3 py-2 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  ریست رمز
+                </button>
+                <button
+                  type="button"
+                  disabled={savingStudentEdit}
+                  onClick={() => handleDeleteStudent(editingStudent)}
+                  className={`px-3 py-2 rounded-xl font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                    confirmDeleteStdId === editingStudent.id
+                      ? "bg-rose-600 text-white"
+                      : "bg-rose-50 text-rose-600 hover:bg-rose-100"
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {confirmDeleteStdId === editingStudent.id
+                    ? "تایید حذف"
+                    : "حذف"}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingStudent(null)}
+                  className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStudentEdit}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {savingStudentEdit && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {savingStudentEdit ? "در حال بروزرسانی..." : "ذخیره تغییرات"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Class Modal */}
+      {editingClass && canManageStudentsAndClasses && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveClassEdit}
+            className="card-clean w-full max-w-md p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">
+                ویرایش کلاس — {editingClass.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingClass(null)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">کد / عنوان کلاس</label>
+                <input
+                  type="text"
+                  required
+                  value={editClsTitle}
+                  onChange={(e) => setEditClsTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">پایه</label>
+                <select
+                  value={editClsGrade}
+                  onChange={(e) => setEditClsGrade(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                >
+                  <option value="دهم">دهم</option>
+                  <option value="یازدهم">یازدهم</option>
+                  <option value="دوازدهم">دوازدهم</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">دبیر راهنما</label>
+                <select
+                  value={editClsTeacher}
+                  onChange={(e) => setEditClsTeacher(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                >
+                  <option value="دبیر مربوطه">دبیر مربوطه</option>
+                  {staff.map((m) => (
+                    <option key={m.id} value={m.name}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">ظرفیت کلاس</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={100}
+                  value={editClsCapacity}
+                  onChange={(e) => setEditClsCapacity(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">شماره اتاق</label>
+                <input
+                  type="text"
+                  value={editClsRoom}
+                  onChange={(e) => setEditClsRoom(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">رشته / مقطع</label>
+                <input
+                  type="text"
+                  value={editClsField}
+                  onChange={(e) => setEditClsField(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#E8EAEF]">
+              <button
+                type="button"
+                disabled={savingClassEdit}
+                onClick={() => handleDeleteClass(editingClass)}
+                className={`px-3 py-2 rounded-xl font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                  confirmDeleteClsId === editingClass.id
+                    ? "bg-rose-600 text-white"
+                    : "bg-rose-50 text-rose-600 hover:bg-rose-100"
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {confirmDeleteClsId === editingClass.id ? "تایید حذف" : "حذف"}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingClass(null)}
+                  className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingClassEdit}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {savingClassEdit && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {savingClassEdit ? "در حال بروزرسانی..." : "ذخیره تغییرات"}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 
@@ -732,9 +1742,13 @@ export function PeopleAndClassesPanel({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer"
+                  disabled={savingCreate}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  ذخیره
+                  {savingCreate && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {savingCreate ? "در حال ذخیره..." : "ذخیره"}
                 </button>
               </div>
             </form>

@@ -2,14 +2,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
 import {
-  hashPassword,
-  verifyPasswordHash,
-  verifySessionToken,
-} from "@/lib/security";
+  appendDbAuditLog,
+  getClientIpFromRequest,
+} from "@/lib/rosterServer";
+import { verifyPasswordHash, verifySessionToken } from "@/lib/security";
 
 const changePasswordSchema = z.object({
-  currentPassword: z.string().min(4).max(80),
-  newPassword: z.string().min(6).max(80),
+  currentPassword: z.string().min(1).max(80),
+  newPassword: z.string().min(4).max(80),
 });
 
 export async function POST(request: Request) {
@@ -31,16 +31,24 @@ export async function POST(request: Request) {
     const parsed = changePasswordSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "رمز عبور جدید باید حداقل ۶ کاراکتر باشد." },
+        { ok: false, error: "رمز عبور جدید باید حداقل ۴ کاراکتر باشد." },
         { status: 400 }
       );
     }
 
     const db = await readSchoolDb();
+    const existingPlain = db.plainPasswords[session.userId];
     const existingHash = db.passwordHashes[session.userId];
-    const currentValid = existingHash
-      ? verifyPasswordHash(parsed.data.currentPassword, existingHash)
-      : parsed.data.currentPassword === session.nationalId;
+    const defaultExpected = session.isSupervisor
+      ? "@Adib4380"
+      : session.nationalId;
+
+    const currentValid =
+      existingPlain !== undefined
+        ? parsed.data.currentPassword === existingPlain
+        : existingHash
+        ? verifyPasswordHash(parsed.data.currentPassword, existingHash)
+        : parsed.data.currentPassword === defaultExpected;
 
     if (!currentValid) {
       return NextResponse.json(
@@ -49,12 +57,23 @@ export async function POST(request: Request) {
       );
     }
 
-    db.passwordHashes[session.userId] = hashPassword(parsed.data.newPassword);
+    db.plainPasswords[session.userId] = parsed.data.newPassword.trim();
+    delete db.passwordHashes[session.userId];
+
+    appendDbAuditLog(
+      db,
+      session,
+      "تغییر رمز عبور شخصی",
+      `کاربر «${session.name}» رمز عبور خود را بروزرسانی کرد.`,
+      "info",
+      getClientIpFromRequest(request)
+    );
+
     await writeSchoolDb(db);
 
     return NextResponse.json({
       ok: true,
-      message: "رمز عبور با امنیت کامل (scrypt) تغییر یافت.",
+      message: "رمز عبور جدید با موفقیت ذخیره شد.",
     });
   } catch {
     return NextResponse.json(

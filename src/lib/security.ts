@@ -11,6 +11,7 @@ export interface SessionPayload {
   classId?: string;
   classCode?: string;
   isSupervisor?: boolean;
+  ghostMode?: boolean;
   issuedAt: number;
   expiresAt: number;
 }

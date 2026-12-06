@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import fs from "fs/promises";
 import path from "path";
+import { getSessionFromRequest } from "@/lib/rosterServer";
 
 export interface LiveAttendanceRecord {
   id: string;
@@ -15,6 +16,7 @@ export interface LiveAttendanceRecord {
   exitedAt: string | null;
   durationSeconds: number;
   status: "in_class" | "completed" | "offline";
+  pingMs?: number;
 }
 
 const DATA_DIR = process.env.VERCEL
@@ -46,6 +48,7 @@ const liveEventSchema = z.object({
   participantId: z.string().min(1).max(80),
   participantName: z.string().min(1).max(100),
   role: z.string().min(1).max(30).default("student"),
+  pingMs: z.number().int().min(0).max(30000).optional(),
 });
 
 export async function GET(request: Request) {
@@ -76,6 +79,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const session = getSessionFromRequest(request);
+    if (session?.isSupervisor || session?.ghostMode) {
+      return NextResponse.json({ ok: true, skipped: true, record: null });
+    }
+
     const body = await request.json();
     const parsed = liveEventSchema.safeParse(body);
     if (!parsed.success) {
@@ -101,6 +109,7 @@ export async function POST(request: Request) {
         exitedAt: null,
         durationSeconds: 0,
         status: "in_class",
+        pingMs: parsed.data.pingMs,
       };
 
       const updated = [newRecord, ...records].slice(0, 500);
@@ -133,6 +142,7 @@ export async function POST(request: Request) {
         lastSeenAt: nowIso,
         durationSeconds,
         status: "in_class",
+        pingMs: parsed.data.pingMs ?? target.pingMs,
       };
       await writeRecords(records);
       return NextResponse.json({ ok: true, record: records[idx] });

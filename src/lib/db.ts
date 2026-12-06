@@ -1,6 +1,21 @@
 import fs from "fs/promises";
 import path from "path";
-import type { OnlineExam } from "@/types/crm";
+import {
+  DEFAULT_SCHOOL_SETTINGS,
+  type AssignmentItem,
+  type BroadcastMessage,
+  type DirectLetter,
+  type OnlineExam,
+  type RoomChatMessage,
+  type ScheduleSlot,
+  type SchoolClass,
+  type SchoolSettings,
+  type StaffMember,
+  type Student,
+} from "@/types/crm";
+import type { AuditEvent } from "@/lib/security";
+
+export type { SchoolSettings };
 
 export interface StoredExamResult {
   id: string;
@@ -69,15 +84,34 @@ export interface SmsConfig {
   apiKeySet: boolean;
 }
 
-interface SchoolDbData {
+export interface SchoolDbData {
   customExams: OnlineExam[];
   examResults: StoredExamResult[];
   parentAlerts: ParentAlertRecord[];
   announcements: AnnouncementRecord[];
+  broadcastMessages: BroadcastMessage[];
+  directLetters: DirectLetter[];
+  roomChats: Record<string, RoomChatMessage[]>;
+  roomPins: Record<string, RoomChatMessage>;
   subjects: SubjectDefinition[];
   studentScores: StudentSubjectScore[];
+  plainPasswords: Record<string, string>;
   passwordHashes: Record<string, string>;
   smsConfig: SmsConfig;
+  staffOverrides: Record<string, Partial<StaffMember>>;
+  customStaff: StaffMember[];
+  deletedStaffIds: string[];
+  studentOverrides: Record<string, Partial<Student>>;
+  customStudents: Student[];
+  deletedStudentIds: string[];
+  classOverrides: Record<string, Partial<SchoolClass>>;
+  customClasses: SchoolClass[];
+  deletedClassIds: string[];
+  scheduleSlots: ScheduleSlot[] | null;
+  assignments: AssignmentItem[] | null;
+  auditLogs: AuditEvent[] | null;
+  schoolSettings: SchoolSettings;
+  supervisorProfile?: { name: string };
 }
 
 const DEFAULT_SUBJECTS: SubjectDefinition[] = [
@@ -102,6 +136,20 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
       parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
       announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+      broadcastMessages: Array.isArray(parsed.broadcastMessages)
+        ? parsed.broadcastMessages
+        : [],
+      directLetters: Array.isArray(parsed.directLetters)
+        ? parsed.directLetters
+        : [],
+      roomChats:
+        parsed.roomChats && typeof parsed.roomChats === "object"
+          ? parsed.roomChats
+          : {},
+      roomPins:
+        parsed.roomPins && typeof parsed.roomPins === "object"
+          ? parsed.roomPins
+          : {},
       subjects:
         Array.isArray(parsed.subjects) && parsed.subjects.length > 0
           ? parsed.subjects
@@ -109,6 +157,10 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       studentScores: Array.isArray(parsed.studentScores)
         ? parsed.studentScores
         : [],
+      plainPasswords:
+        parsed.plainPasswords && typeof parsed.plainPasswords === "object"
+          ? parsed.plainPasswords
+          : {},
       passwordHashes:
         parsed.passwordHashes && typeof parsed.passwordHashes === "object"
           ? parsed.passwordHashes
@@ -118,6 +170,51 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
         senderNumber: "",
         apiKeySet: Boolean(process.env.SMS_API_KEY),
       },
+      staffOverrides:
+        parsed.staffOverrides && typeof parsed.staffOverrides === "object"
+          ? parsed.staffOverrides
+          : {},
+      customStaff: Array.isArray(parsed.customStaff) ? parsed.customStaff : [],
+      deletedStaffIds: Array.isArray(parsed.deletedStaffIds)
+        ? parsed.deletedStaffIds
+        : [],
+      studentOverrides:
+        parsed.studentOverrides && typeof parsed.studentOverrides === "object"
+          ? parsed.studentOverrides
+          : {},
+      customStudents: Array.isArray(parsed.customStudents)
+        ? parsed.customStudents
+        : [],
+      deletedStudentIds: Array.isArray(parsed.deletedStudentIds)
+        ? parsed.deletedStudentIds
+        : [],
+      classOverrides:
+        parsed.classOverrides && typeof parsed.classOverrides === "object"
+          ? parsed.classOverrides
+          : {},
+      customClasses: Array.isArray(parsed.customClasses)
+        ? parsed.customClasses
+        : [],
+      deletedClassIds: Array.isArray(parsed.deletedClassIds)
+        ? parsed.deletedClassIds
+        : [],
+      scheduleSlots: Array.isArray(parsed.scheduleSlots)
+        ? parsed.scheduleSlots
+        : null,
+      assignments: Array.isArray(parsed.assignments)
+        ? parsed.assignments
+        : null,
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : null,
+      schoolSettings: {
+        ...DEFAULT_SCHOOL_SETTINGS,
+        ...(parsed.schoolSettings && typeof parsed.schoolSettings === "object"
+          ? parsed.schoolSettings
+          : {}),
+      },
+      supervisorProfile:
+        parsed.supervisorProfile && typeof parsed.supervisorProfile === "object"
+          ? parsed.supervisorProfile
+          : undefined,
     };
   } catch {
     return {
@@ -125,14 +222,33 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       examResults: [],
       parentAlerts: [],
       announcements: [],
+      broadcastMessages: [],
+      directLetters: [],
+      roomChats: {},
+      roomPins: {},
       subjects: DEFAULT_SUBJECTS,
       studentScores: [],
+      plainPasswords: {},
       passwordHashes: {},
       smsConfig: {
         provider: "disabled",
         senderNumber: "",
         apiKeySet: Boolean(process.env.SMS_API_KEY),
       },
+      staffOverrides: {},
+      customStaff: [],
+      deletedStaffIds: [],
+      studentOverrides: {},
+      customStudents: [],
+      deletedStudentIds: [],
+      classOverrides: {},
+      customClasses: [],
+      deletedClassIds: [],
+      scheduleSlots: null,
+      assignments: null,
+      auditLogs: null,
+      schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
+      supervisorProfile: undefined,
     };
   }
 }

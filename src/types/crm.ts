@@ -134,3 +134,57 @@ export interface AssignmentItem {
   totalCount: number;
   status: "open" | "grading" | "closed";
 }
+
+export interface BroadcastMessage {
+  id: string;
+  title: string;
+  body: string;
+  senderName: string;
+  targetRole: "all" | "students" | "staff";
+  priority: "normal" | "urgent";
+  createdAt: string;
+}
+
+export type ChatMessageColor =
+  | "default"
+  | "emerald"
+  | "blue"
+  | "amber"
+  | "purple"
+  | "rose";
+
+export interface RoomChatMessage {
+  id: string;
+  sender: string;
+  text: string;
+  color: ChatMessageColor;
+  time: string;
+  createdAt: string;
+}
+
+export interface DirectLetter {
+  id: string;
+  recipientId: string;
+  recipientName: string;
+  senderId: string;
+  senderName: string;
+  senderRoleTitle: string;
+  title: string;
+  body: string;
+  createdAt: string;
+  readAt?: string | null;
+}
+
+export interface SchoolSettings {
+  schoolName: string;
+  academicYear: string;
+  welcomeBanner: string;
+  allowStudentNameEdit: boolean;
+}
+
+export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
+  schoolName: "مدرسه‌یار",
+  academicYear: "۱۴۰۵-۱۴۰۶",
+  welcomeBanner: "",
+  allowStudentNameEdit: false,
+};

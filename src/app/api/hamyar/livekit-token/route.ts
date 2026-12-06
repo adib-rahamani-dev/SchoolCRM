@@ -40,6 +40,11 @@ export async function POST(request: Request) {
     let effectiveName = parsed.data.participantName;
     let effectiveUserId = parsed.data.externalUserId;
 
+    if (session.ghostMode || session.isSupervisor) {
+      effectiveName = "حالت روح";
+      effectiveUserId = "ghost-admin";
+    }
+
     if (session.role === "student") {
       effectiveRole = "attendee";
       effectiveName = session.name;

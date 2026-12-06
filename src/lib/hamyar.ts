@@ -28,6 +28,7 @@ export async function hamyarFetch<T>(
   try {
     const res = await fetch(url, {
       ...options,
+      signal: options.signal ?? AbortSignal.timeout(4500),
       headers: {
         Authorization: `Bearer ${HAMYAR_API_KEY}`,
         "Content-Type": "application/json",

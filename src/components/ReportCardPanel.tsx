@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Award, Printer, Trophy, X, FileCheck2, Save, Search } from "lucide-react";
+import { Award, Printer, Trophy, X, FileCheck2, Save, Search, Loader2 } from "lucide-react";
 import { SCHOOL_CLASSES } from "@/data/mockData";
-import type { Student } from "@/types/crm";
+import type { SchoolClass, Student } from "@/types/crm";
 import type {
   StoredExamResult,
   StudentSubjectScore,
@@ -12,9 +12,17 @@ import type {
 
 interface ReportCardPanelProps {
   students: Student[];
+  classes?: SchoolClass[];
+  schoolName?: string;
+  onNotify?: (state: "updating" | "success" | "error", msg: string) => void;
 }
 
-export function ReportCardPanel({ students }: ReportCardPanelProps) {
+export function ReportCardPanel({
+  students,
+  classes = SCHOOL_CLASSES,
+  schoolName = "مدرسه‌یار",
+  onNotify,
+}: ReportCardPanelProps) {
   const [classFilter, setClassFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
@@ -107,6 +115,7 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
     if (!sub) return;
 
     setSavingScore(true);
+    onNotify?.("updating", "در حال ثبت نمره در کارنامه...");
     try {
       const res = await fetch("/api/crm/store", {
         method: "POST",
@@ -137,6 +146,9 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
           }
           return [...prev, data.score];
         });
+        onNotify?.("success", "نمره درس با موفقیت ثبت و بروزرسانی شد.");
+      } else {
+        onNotify?.("error", data.error || "خطا در ثبت نمره.");
       }
     } finally {
       setSavingScore(false);
@@ -173,7 +185,7 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
             className="px-3 py-2 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
           >
             <option value="all">همه کلاس‌ها</option>
-            {SCHOOL_CLASSES.map((c) => (
+            {classes.map((c) => (
               <option key={c.id} value={c.code}>
                 کلاس {c.code}
               </option>
@@ -253,7 +265,7 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
                   کارنامه رسمی تحصیلی — ۱۴۰۵-۱۴۰۶
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-1">
-                  مجتمع آموزشی مدرسه‌یار • صادرشده به‌صورت سیستمی
+                  مجتمع آموزشی {schoolName} • صادرشده به‌صورت سیستمی
                 </p>
               </div>
               <div className="flex items-center gap-2 no-print">
@@ -364,10 +376,14 @@ export function ReportCardPanel({ students }: ReportCardPanelProps) {
                 <button
                   type="submit"
                   disabled={savingScore}
-                  className="py-2 px-3 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="py-2 px-3 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  ثبت نمره
+                  {savingScore ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  {savingScore ? "در حال ثبت..." : "ثبت نمره"}
                 </button>
               </div>
             </form>

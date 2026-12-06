@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ONLINE_EXAMS } from "@/data/mockData";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
+import { getSessionFromRequest } from "@/lib/rosterServer";
 import type { OnlineExam } from "@/types/crm";
 
 const createQuestionSchema = z.object({
@@ -55,6 +56,7 @@ export async function POST(request: Request) {
       );
     }
 
+    const session = getSessionFromRequest(request);
     const totalPoints = parsed.data.questions.reduce(
       (sum, q) => sum + q.points,
       0
@@ -66,7 +68,10 @@ export async function POST(request: Request) {
       subject: parsed.data.subject,
       classId: parsed.data.classId,
       className: parsed.data.className,
-      teacherName: parsed.data.teacherName,
+      teacherName:
+        session?.ghostMode || session?.isSupervisor
+          ? "مدیریت سامانه"
+          : parsed.data.teacherName,
       date: "فعال — تعریف‌شده توسط دبیر",
       durationMinutes: parsed.data.durationMinutes,
       totalPoints,

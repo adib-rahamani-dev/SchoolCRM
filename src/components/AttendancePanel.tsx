@@ -20,6 +20,7 @@ import {
 import type { AttendanceStatus, SchoolClass, Student } from "@/types/crm";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import type { ParentAlertRecord } from "@/lib/db";
+import { getPingBadgeStyle } from "@/lib/netQuality";
 
 interface AttendancePanelProps {
   classes: SchoolClass[];
@@ -584,6 +585,18 @@ export function AttendancePanel({
                         </td>
                         <td className="py-3.5 px-4 font-semibold text-[#0F766E] tabular-nums">
                           {formatDurationFa(rec.durationSeconds, rec.status)}
+                          {(() => {
+                            const pb = getPingBadgeStyle(rec.pingMs);
+                            return pb ? (
+                              <span
+                                className={`mr-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${pb.className}`}
+                                dir="ltr"
+                                title="پینگ اینترنت"
+                              >
+                                {pb.label}
+                              </span>
+                            ) : null;
+                          })()}
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2 flex-wrap">

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Home,
   Video,
@@ -15,6 +15,17 @@ import {
   Moon,
   LogOut,
   KeyRound,
+  RefreshCw,
+  Pencil,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  UserCog,
+  Ghost,
+  Megaphone,
+  BellRing,
+  Send,
+  Mail,
 } from "lucide-react";
 import {
   ASSIGNMENTS,
@@ -25,8 +36,18 @@ import {
   STAFF_MEMBERS,
   STUDENTS,
 } from "@/data/mockData";
+import {
+  DEFAULT_SCHOOL_SETTINGS,
+  type AssignmentItem,
+  type BroadcastMessage,
+  type DirectLetter,
+  type ScheduleSlot,
+  type SchoolClass,
+  type SchoolSettings,
+  type StaffMember,
+  type Student,
+} from "@/types/crm";
 import type { AuditEvent, SessionPayload, UserRole } from "@/lib/security";
-import type { SchoolClass, StaffMember, Student } from "@/types/crm";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { PeopleAndClassesPanel } from "@/components/PeopleAndClassesPanel";
 import { SchedulePanel } from "@/components/SchedulePanel";
@@ -83,11 +104,62 @@ export function SchoolCrmApp() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  // Self Profile Edit Modal
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [profileRoleTitle, setProfileRoleTitle] = useState("");
+  const [profileMsg, setProfileMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Global Update / Sync Loading & Toast State
+  const [syncing, setSyncing] = useState(false);
+  const [togglingGhost, setTogglingGhost] = useState(false);
+
+  // Instant Broadcast Modal & Live Notification Popups
+  const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [broadcastTitle, setBroadcastTitle] = useState("");
+  const [broadcastBody, setBroadcastBody] = useState("");
+  const [broadcastTarget, setBroadcastTarget] = useState<
+    "all" | "students" | "staff"
+  >("all");
+  const [broadcastPriority, setBroadcastPriority] = useState<
+    "normal" | "urgent"
+  >("normal");
+  const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [livePopups, setLivePopups] = useState<BroadcastMessage[]>([]);
+  const seenBroadcastIdsRef = useRef<Set<string>>(new Set());
+  const broadcastInitRef = useRef(false);
+
+  // Direct Full-Screen Letters State
+  const [unreadLetters, setUnreadLetters] = useState<DirectLetter[]>([]);
+  const alertedLetterIdsRef = useRef<Set<string>>(new Set());
+  const [acknowledgingLetter, setAcknowledgingLetter] = useState(false);
+  const [showLetterModal, setShowLetterModal] = useState(false);
+  const [letterRecipientSearch, setLetterRecipientSearch] = useState("");
+  const [letterRecipientId, setLetterRecipientId] = useState("");
+  const [letterTitle, setLetterTitle] = useState("");
+  const [letterBody, setLetterBody] = useState("");
+  const [letterUseRealName, setLetterUseRealName] = useState(true);
+  const [sendingLetter, setSendingLetter] = useState(false);
+  const [sentLetters, setSentLetters] = useState<DirectLetter[]>([]);
+  const [updateBanner, setUpdateBanner] = useState<{
+    state: "idle" | "updating" | "success" | "error";
+    message: string;
+  }>({ state: "idle", message: "" });
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [staff, setStaff] = useState<StaffMember[]>(STAFF_MEMBERS);
   const [students, setStudents] = useState<Student[]>(STUDENTS);
   const [classesList, setClassesList] = useState<SchoolClass[]>(SCHOOL_CLASSES);
+  const [scheduleSlots, setScheduleSlots] = useState<ScheduleSlot[]>(SCHEDULE_SLOTS);
+  const [assignments, setAssignments] = useState<AssignmentItem[]>(ASSIGNMENTS);
   const [auditLogs, setAuditLogs] = useState<AuditEvent[]>(INITIAL_AUDIT_LOGS);
+  const [schoolSettings, setSchoolSettings] = useState<SchoolSettings>(DEFAULT_SCHOOL_SETTINGS);
+  const [staffPasswords, setStaffPasswords] = useState<Record<string, string>>({});
+  const [studentPasswords, setStudentPasswords] = useState<Record<string, string>>({});
   const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
 
   const todayPersian = useSyncExternalStore(
@@ -139,22 +211,235 @@ export function SchoolCrmApp() {
     };
   }, []);
 
-  // Load Hamyar rooms once authenticated
+  const notifyUpdate = useCallback(
+    (state: "updating" | "success" | "error", message: string) => {
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
+      }
+      setUpdateBanner({ state, message });
+      if (state === "success" || state === "error") {
+        bannerTimerRef.current = setTimeout(() => {
+          setUpdateBanner({ state: "idle", message: "" });
+        }, 3200);
+      }
+    },
+    []
+  );
+
+  const applyRosterPayload = useCallback((d: Record<string, unknown>) => {
+    if (Array.isArray(d.staff)) setStaff(d.staff as StaffMember[]);
+    if (Array.isArray(d.students)) setStudents(d.students as Student[]);
+    if (Array.isArray(d.classes)) setClassesList(d.classes as SchoolClass[]);
+    if (Array.isArray(d.scheduleSlots)) setScheduleSlots(d.scheduleSlots as ScheduleSlot[]);
+    if (Array.isArray(d.assignments)) setAssignments(d.assignments as AssignmentItem[]);
+    if (Array.isArray(d.auditLogs)) setAuditLogs(d.auditLogs as AuditEvent[]);
+    if (d.schoolSettings && typeof d.schoolSettings === "object") {
+      setSchoolSettings(d.schoolSettings as SchoolSettings);
+    }
+    if (d.staffPasswords && typeof d.staffPasswords === "object") {
+      setStaffPasswords(d.staffPasswords as Record<string, string>);
+    }
+    if (d.studentPasswords && typeof d.studentPasswords === "object") {
+      setStudentPasswords(d.studentPasswords as Record<string, string>);
+    }
+    if (d.updatedSession && typeof d.updatedSession === "object") {
+      setCurrentUser(d.updatedSession as SessionPayload);
+    }
+  }, []);
+
+  // Load Hamyar rooms & persisted SchoolCRM roster once authenticated
   useEffect(() => {
     if (!currentUser) return;
     let active = true;
-    fetch("/api/hamyar/rooms")
-      .then((r) => r.json())
-      .then((d) => {
-        if (active && d.ok) {
-          setHamyarRooms(d.items || []);
-        }
-      })
-      .catch(() => {});
+    Promise.all([
+      fetch("/api/hamyar/rooms")
+        .then((r) => r.json())
+        .catch(() => null),
+      fetch("/api/crm/roster")
+        .then((r) => r.json())
+        .catch(() => null),
+    ]).then(([roomsData, rosterData]) => {
+      if (!active) return;
+      if (roomsData?.ok) {
+        setHamyarRooms(roomsData.items || []);
+      }
+      if (rosterData?.ok) {
+        applyRosterPayload(rosterData);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [currentUser]);
+  }, [currentUser, applyRosterPayload]);
+
+  const playNotificationChime = useCallback((urgent: boolean) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const notes = urgent ? [659.25, 880, 1046.5] : [587.33, 880];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const start = ctx.currentTime + idx * 0.11;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.09, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.3);
+      });
+      setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 900);
+    } catch {
+      // Ignore audio autoplay blocks
+    }
+  }, []);
+
+  // Poll instant broadcasts every 4 seconds for real-time notifications + chime
+  const currentUserId = currentUser?.userId;
+  useEffect(() => {
+    if (!currentUserId) return;
+    let active = true;
+
+    try {
+      const saved = localStorage.getItem("schoolcrm_seen_broadcasts");
+      if (saved) {
+        const arr = JSON.parse(saved) as string[];
+        arr.forEach((id) => seenBroadcastIdsRef.current.add(id));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const checkBroadcasts = () => {
+      fetch("/api/crm/broadcast", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => {
+          if (!active || !d.ok || !Array.isArray(d.broadcasts)) return;
+          const items = d.broadcasts as BroadcastMessage[];
+          const nowMs = Number(d.serverNow || Date.now());
+          const fresh: BroadcastMessage[] = [];
+
+          for (const msg of items) {
+            if (seenBroadcastIdsRef.current.has(msg.id)) continue;
+            const ageMs = nowMs - new Date(msg.createdAt).getTime();
+            // On initial load, only pop up messages sent in the last 90 seconds
+            if (!broadcastInitRef.current && ageMs > 90_000) {
+              seenBroadcastIdsRef.current.add(msg.id);
+              continue;
+            }
+            seenBroadcastIdsRef.current.add(msg.id);
+            fresh.push(msg);
+          }
+
+          broadcastInitRef.current = true;
+
+          if (fresh.length > 0) {
+            try {
+              const allIds = Array.from(seenBroadcastIdsRef.current).slice(-100);
+              localStorage.setItem(
+                "schoolcrm_seen_broadcasts",
+                JSON.stringify(allIds)
+              );
+            } catch {
+              // Ignore storage errors
+            }
+            playNotificationChime(
+              fresh.some((m) => m.priority === "urgent")
+            );
+            setLivePopups((prev) => [...fresh, ...prev].slice(0, 4));
+            fresh.forEach((m) => {
+              setTimeout(() => {
+                setLivePopups((prev) => prev.filter((x) => x.id !== m.id));
+              }, 12000);
+            });
+          }
+
+          if (Array.isArray(d.unreadLetters)) {
+            const incomingLetters = d.unreadLetters as DirectLetter[];
+            setUnreadLetters(incomingLetters);
+            const hasNewLetter = incomingLetters.some(
+              (l) => !alertedLetterIdsRef.current.has(l.id)
+            );
+            if (hasNewLetter) {
+              incomingLetters.forEach((l) =>
+                alertedLetterIdsRef.current.add(l.id)
+              );
+              playNotificationChime(true);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    checkBroadcasts();
+    const timer = setInterval(checkBroadcasts, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [currentUserId, playNotificationChime]);
+
+  const handleGlobalSync = useCallback(async () => {
+    if (!currentUser || syncing) return;
+    setSyncing(true);
+    notifyUpdate("updating", "در حال همگام‌سازی و بروزرسانی اطلاعات سامانه...");
+    try {
+      const [sessionRes, rosterRes, roomsRes] = await Promise.all([
+        fetch("/api/auth/session").then((r) => r.json()).catch(() => null),
+        fetch("/api/crm/roster").then((r) => r.json()).catch(() => null),
+        fetch("/api/hamyar/rooms").then((r) => r.json()).catch(() => null),
+      ]);
+      if (sessionRes?.authenticated && sessionRes.session) {
+        setCurrentUser(sessionRes.session as SessionPayload);
+      }
+      if (rosterRes?.ok) {
+        applyRosterPayload(rosterRes);
+      }
+      if (roomsRes?.ok) {
+        setHamyarRooms(roomsRes.items || []);
+      }
+      notifyUpdate("success", "اطلاعات سامانه با موفقیت بروزرسانی شد.");
+    } catch {
+      notifyUpdate("error", "خطا در همگام‌سازی اطلاعات.");
+    } finally {
+      setSyncing(false);
+    }
+  }, [currentUser, syncing, notifyUpdate, applyRosterPayload]);
+
+  const runRosterAction = useCallback(
+    async (payload: Record<string, unknown>, successMsg: string): Promise<boolean> => {
+      notifyUpdate("updating", "در حال ذخیره و بروزرسانی اطلاعات...");
+      try {
+        const res = await fetch("/api/crm/roster", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          notifyUpdate("error", data.error || "خطا در ذخیره تغییرات.");
+          return false;
+        }
+        applyRosterPayload(data);
+        notifyUpdate("success", successMsg);
+        return true;
+      } catch {
+        notifyUpdate("error", "عدم دسترسی به سرور هنگام بروزرسانی.");
+        return false;
+      }
+    },
+    [notifyUpdate, applyRosterPayload]
+  );
 
   const addAuditLog = useCallback(
     (
@@ -162,8 +447,8 @@ export function SchoolCrmApp() {
       details: string,
       severity: "info" | "warning" | "critical" = "info"
     ) => {
-      // Ghost supervisor leaves zero audit trace
-      if (currentUser?.isSupervisor) return;
+      // Ghost supervisor or admin ghost mode leaves zero audit trace
+      if (currentUser?.isSupervisor || currentUser?.ghostMode) return;
       const nowStr = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
         year: "numeric",
         month: "2-digit",
@@ -185,6 +470,17 @@ export function SchoolCrmApp() {
         },
         ...prev,
       ]);
+
+      fetch("/api/crm/roster", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "append_audit",
+          auditAction: action,
+          details,
+          severity,
+        }),
+      }).catch(() => {});
     },
     [currentUser]
   );
@@ -195,25 +491,250 @@ export function SchoolCrmApp() {
     setActiveTab("overview");
   };
 
+  const openProfileEditor = () => {
+    if (!currentUser) return;
+    const myStaff = staff.find((s) => s.id === currentUser.userId);
+    setProfileName(currentUser.name);
+    setProfilePhone(myStaff?.phone || "");
+    setProfileRoleTitle(myStaff?.roleTitle || "");
+    setProfileMsg(null);
+    setShowProfileModal(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileName.trim() || savingProfile) return;
+    setSavingProfile(true);
+    setProfileMsg(null);
+    notifyUpdate("updating", "در حال بروزرسانی نام و مشخصات پروفایل...");
+    try {
+      const res = await fetch("/api/auth/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: profileName.trim(),
+          phone: profilePhone.trim() || undefined,
+          roleTitle: profileRoleTitle.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        if (data.session) {
+          setCurrentUser(data.session as SessionPayload);
+        }
+        if (data.staffMember) {
+          const updated = data.staffMember as StaffMember;
+          setStaff((prev) =>
+            prev.map((m) => (m.id === updated.id ? updated : m))
+          );
+        }
+        setProfileMsg({ ok: true, text: data.message || "بروزرسانی انجام شد." });
+        notifyUpdate("success", "نام و مشخصات شما با موفقیت بروزرسانی شد.");
+        setTimeout(() => {
+          setShowProfileModal(false);
+          setProfileMsg(null);
+        }, 900);
+      } else {
+        const err = data.error || "خطا در بروزرسانی پروفایل";
+        setProfileMsg({ ok: false, text: err });
+        notifyUpdate("error", err);
+      }
+    } catch {
+      setProfileMsg({ ok: false, text: "خطای ارتباط با سرور" });
+      notifyUpdate("error", "خطای ارتباط با سرور");
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPassword) return;
+    setSavingPassword(true);
     setPasswordMsg(null);
-    const res = await fetch("/api/auth/password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ currentPassword, newPassword }),
-    });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      setPasswordMsg(data.message);
-      setCurrentPassword("");
-      setNewPassword("");
-      setTimeout(() => {
-        setShowPasswordModal(false);
-        setPasswordMsg(null);
-      }, 1500);
-    } else {
-      setPasswordMsg(data.error || "خطا در تغییر رمز عبور");
+    notifyUpdate("updating", "در حال بروزرسانی رمز عبور...");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setPasswordMsg(data.message);
+        setCurrentPassword("");
+        setNewPassword("");
+        notifyUpdate("success", "رمز عبور با موفقیت تغییر یافت.");
+        setTimeout(() => {
+          setShowPasswordModal(false);
+          setPasswordMsg(null);
+        }, 1200);
+      } else {
+        setPasswordMsg(data.error || "خطا در تغییر رمز عبور");
+        notifyUpdate("error", data.error || "خطا در تغییر رمز عبور");
+      }
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleToggleGhostMode = async () => {
+    if (!currentUser || currentUser.role !== "admin" || togglingGhost) return;
+    const nextEnabled = !currentUser.ghostMode;
+    setTogglingGhost(true);
+    notifyUpdate(
+      "updating",
+      nextEnabled ? "در حال فعال‌سازی حالت روح..." : "در حال خروج از حالت روح..."
+    );
+    try {
+      const res = await fetch("/api/auth/ghost", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.session) {
+        setCurrentUser(data.session as SessionPayload);
+        notifyUpdate(
+          "success",
+          nextEnabled
+            ? "حالت روح فعال شد — نام و ردپای شما ثبت و نمایش داده نمی‌شود."
+            : "حالت روح غیرفعال شد."
+        );
+      } else {
+        notifyUpdate("error", data.error || "خطا در تغییر حالت روح.");
+      }
+    } catch {
+      notifyUpdate("error", "خطای ارتباط با سرور.");
+    } finally {
+      setTogglingGhost(false);
+    }
+  };
+
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !broadcastTitle.trim() ||
+      !broadcastBody.trim() ||
+      sendingBroadcast
+    )
+      return;
+    setSendingBroadcast(true);
+    notifyUpdate("updating", "در حال ارسال پیام فوری برای همه...");
+    try {
+      const res = await fetch("/api/crm/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: broadcastTitle.trim(),
+          body: broadcastBody.trim(),
+          targetRole: broadcastTarget,
+          priority: broadcastPriority,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.broadcast) {
+        const msg = data.broadcast as BroadcastMessage;
+        seenBroadcastIdsRef.current.add(msg.id);
+        playNotificationChime(msg.priority === "urgent");
+        setLivePopups((prev) => [msg, ...prev].slice(0, 4));
+        setTimeout(() => {
+          setLivePopups((prev) => prev.filter((x) => x.id !== msg.id));
+        }, 12000);
+        setBroadcastTitle("");
+        setBroadcastBody("");
+        setShowBroadcastModal(false);
+        notifyUpdate("success", "پیام فوری با موفقیت برای همه منتشر شد.");
+      } else {
+        notifyUpdate("error", data.error || "خطا در انتشار پیام فوری.");
+      }
+    } catch {
+      notifyUpdate("error", "خطای ارتباط با سرور.");
+    } finally {
+      setSendingBroadcast(false);
+    }
+  };
+
+  const openLetterModal = useCallback(
+    (preset?: { id: string; name: string }) => {
+      setLetterRecipientSearch("");
+      setLetterRecipientId(
+        preset?.id ||
+          staff.find((s) => s.id !== currentUser?.userId)?.id ||
+          staff[0]?.id ||
+          students[0]?.id ||
+          ""
+      );
+      setLetterTitle("");
+      setLetterBody("");
+      setLetterUseRealName(true);
+      setShowLetterModal(true);
+      fetch("/api/crm/letters", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.ok && Array.isArray(d.sentLetters)) {
+            setSentLetters(d.sentLetters as DirectLetter[]);
+          }
+        })
+        .catch(() => {});
+    },
+    [staff, students, currentUser?.userId]
+  );
+
+  const handleSendLetter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !letterRecipientId ||
+      !letterTitle.trim() ||
+      !letterBody.trim() ||
+      sendingLetter
+    )
+      return;
+    setSendingLetter(true);
+    notifyUpdate("updating", "در حال ارسال نامه فوری تمام‌صفحه...");
+    try {
+      const res = await fetch("/api/crm/letters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipientId: letterRecipientId,
+          title: letterTitle.trim(),
+          body: letterBody.trim(),
+          useRealName: letterUseRealName,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.letter) {
+        setSentLetters((prev) => [data.letter as DirectLetter, ...prev]);
+        setLetterTitle("");
+        setLetterBody("");
+        setShowLetterModal(false);
+        notifyUpdate(
+          "success",
+          `نامه فوری برای «${data.letter.recipientName}» ارسال شد.`
+        );
+      } else {
+        notifyUpdate("error", data.error || "خطا در ارسال نامه.");
+      }
+    } catch {
+      notifyUpdate("error", "خطای ارتباط با سرور.");
+    } finally {
+      setSendingLetter(false);
+    }
+  };
+
+  const handleAcknowledgeLetter = async (letter: DirectLetter) => {
+    if (acknowledgingLetter) return;
+    setAcknowledgingLetter(true);
+    try {
+      await fetch("/api/crm/letters", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: letter.id }),
+      });
+      setUnreadLetters((prev) => prev.filter((l) => l.id !== letter.id));
+    } finally {
+      setAcknowledgingLetter(false);
     }
   };
 
@@ -239,15 +760,27 @@ export function SchoolCrmApp() {
   }
 
   const isStudentMode = currentUser.role === "student";
+  const isGhostActive = Boolean(
+    currentUser.ghostMode || currentUser.isSupervisor
+  );
   const loggedInStudent =
     students.find((s) => s.id === currentUser.userId) || students[0];
   const allowedNavItems = NAV_ITEMS.filter((item) =>
     item.roles.includes(currentUser.role)
   );
   const activeNav = allowedNavItems.find((n) => n.id === activeTab) || allowedNavItems[0];
+  const canEditOwnProfile =
+    !isGhostActive && (!isStudentMode || schoolSettings.allowStudentNameEdit);
 
   return (
     <div className="min-h-screen flex bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
+      {/* Global Update Progress Bar */}
+      {updateBanner.state === "updating" && (
+        <div className="fixed top-0 inset-x-0 h-1 z-[60] bg-[#0F766E]/20 overflow-hidden no-print">
+          <div className="h-full w-1/2 bg-[#0F766E] animate-pulse rounded-full" />
+        </div>
+      )}
+
       {/* Role-Filtered Sidebar */}
       {!isStudentMode && (
         <aside className="hidden lg:flex lg:w-60 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-white border-l border-[#E8EAEF] no-print">
@@ -255,10 +788,14 @@ export function SchoolCrmApp() {
             <div className="w-10 h-10 rounded-2xl bg-[#0F766E] flex items-center justify-center text-white shrink-0">
               <GraduationCap className="w-5 h-5" />
             </div>
-            <div>
-              <span className="text-base font-extrabold block">مدرسه‌یار</span>
-              <span className="text-[11px] text-[#6B7280]">
-                {ROLE_LABELS[currentUser.role]}
+            <div className="min-w-0">
+              <span className="text-base font-extrabold block truncate">
+                {schoolSettings.schoolName || "مدرسه‌یار"}
+              </span>
+              <span className="text-[11px] text-[#6B7280] block truncate">
+                {isGhostActive
+                  ? "حالت روح • نامرئی"
+                  : `${ROLE_LABELS[currentUser.role]} • ${schoolSettings.academicYear}`}
               </span>
             </div>
           </div>
@@ -295,7 +832,9 @@ export function SchoolCrmApp() {
           />
           <aside className="relative w-64 max-w-full bg-white flex flex-col z-10 border-l border-[#E8EAEF]">
             <div className="h-16 px-5 flex items-center justify-between border-b border-[#E8EAEF]">
-              <span className="text-base font-extrabold">مدرسه‌یار</span>
+              <span className="text-base font-extrabold">
+                {schoolSettings.schoolName || "مدرسه‌یار"}
+              </span>
               <button
                 onClick={() => setMobileMenuOpen(false)}
                 className="p-1.5 text-[#6B7280]"
@@ -354,7 +893,9 @@ export function SchoolCrmApp() {
             )}
             <div>
               <h1 className="text-lg font-extrabold">
-                {isStudentMode ? "مدرسه‌یار — پنل دانش‌آموز" : activeNav?.label}
+                {isStudentMode
+                  ? `${schoolSettings.schoolName || "مدرسه‌یار"} — پنل دانش‌آموز`
+                  : activeNav?.label}
               </h1>
               {todayPersian && (
                 <p className="text-xs text-[#6B7280]">{todayPersian}</p>
@@ -363,16 +904,95 @@ export function SchoolCrmApp() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E8EAEF] text-xs">
-              <span className="font-bold">
-                {currentUser.isSupervisor ? "حالت نامرئی" : currentUser.name}
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-semibold">
-                {currentUser.isSupervisor
-                  ? "سوپروایزر"
-                  : ROLE_LABELS[currentUser.role]}
-              </span>
-            </div>
+            {currentUser.role === "admin" && !currentUser.isSupervisor && (
+              <button
+                onClick={handleToggleGhostMode}
+                disabled={togglingGhost}
+                className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
+                  isGhostActive
+                    ? "bg-[#111827] border-[#111827] text-white"
+                    : "bg-white border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#6B7280] hover:text-[#111827]"
+                }`}
+                title={
+                  isGhostActive
+                    ? "حالت روح فعال است (کلیک برای خروج)"
+                    : "فعال‌سازی حالت روح (مخفی‌سازی نام و عدم ثبت ردپا)"
+                }
+              >
+                {togglingGhost ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Ghost className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {isGhostActive ? "حالت روح فعال" : "حالت روح"}
+                </span>
+              </button>
+            )}
+
+            {canEditOwnProfile ? (
+              <button
+                onClick={openProfileEditor}
+                className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-xs transition-colors cursor-pointer group"
+                title="کلیک برای ویرایش نام و پروفایل"
+              >
+                <span className="font-bold">{currentUser.name}</span>
+                <span className="px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-semibold">
+                  {ROLE_LABELS[currentUser.role]}
+                </span>
+                <Pencil className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#0F766E] transition-colors" />
+              </button>
+            ) : (
+              <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-[#E8EAEF] text-xs">
+                <span className="font-bold inline-flex items-center gap-1.5">
+                  {isGhostActive && <Ghost className="w-3.5 h-3.5 text-[#0F766E]" />}
+                  {isGhostActive ? "حالت روح" : currentUser.name}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#0F766E]/10 text-[#0F766E] dark:text-emerald-400 font-semibold">
+                  {isGhostActive ? "نامرئی" : ROLE_LABELS[currentUser.role]}
+                </span>
+              </div>
+            )}
+
+            {canEditOwnProfile && (
+              <button
+                onClick={openProfileEditor}
+                className="sm:hidden p-2.5 rounded-xl bg-white border border-[#E8EAEF] cursor-pointer"
+                title="ویرایش نام و پروفایل"
+              >
+                <UserCog className="w-4 h-4" />
+              </button>
+            )}
+
+            {!isStudentMode && (
+              <>
+                <button
+                  onClick={() => openLetterModal()}
+                  className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#0F766E] cursor-pointer"
+                  title="ارسال نامه فوری تمام‌صفحه به شخص خاص"
+                >
+                  <Mail className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setShowBroadcastModal(true)}
+                  className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#0F766E] cursor-pointer"
+                  title="انتشار پیام فوری (نوتیفیکیشن با صدا برای همه)"
+                >
+                  <Megaphone className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            <button
+              onClick={handleGlobalSync}
+              disabled={syncing}
+              className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 cursor-pointer disabled:opacity-60"
+              title="بروزرسانی و همگام‌سازی اطلاعات سامانه"
+            >
+              <RefreshCw
+                className={`w-4 h-4 ${syncing ? "animate-spin text-[#0F766E]" : ""}`}
+              />
+            </button>
 
             <button
               onClick={() => setShowPasswordModal(true)}
@@ -412,7 +1032,7 @@ export function SchoolCrmApp() {
               student={loggedInStudent}
               hamyarRooms={hamyarRooms}
               exams={ONLINE_EXAMS}
-              scheduleSlots={SCHEDULE_SLOTS}
+              scheduleSlots={scheduleSlots}
               onAuditLog={(action, details, severity) =>
                 addAuditLog(action, details, severity)
               }
@@ -421,18 +1041,30 @@ export function SchoolCrmApp() {
             <>
               {activeTab === "overview" && (
                 <OverviewPanel
-                  classes={SCHOOL_CLASSES}
+                  classes={classesList}
                   students={students}
                   hamyarRooms={hamyarRooms}
                   exams={ONLINE_EXAMS}
+                  authorName={isGhostActive ? "مدیریت سامانه" : currentUser.name}
+                  canManageAnnouncements={
+                    currentUser.role === "admin" || currentUser.role === "deputy"
+                  }
+                  welcomeBanner={schoolSettings.welcomeBanner}
+                  onNotify={notifyUpdate}
                   onNavigate={setActiveTab}
                 />
               )}
 
               {activeTab === "online-class" && (
                 <OnlineClassPanel
-                  participantName={`${currentUser.name} (${ROLE_LABELS[currentUser.role]})`}
-                  externalUserId={currentUser.role}
+                  participantName={
+                    isGhostActive
+                      ? "حالت روح"
+                      : `${currentUser.name} (${ROLE_LABELS[currentUser.role]})`
+                  }
+                  externalUserId={
+                    isGhostActive ? "ghost-admin" : currentUser.userId
+                  }
                   onRoomsUpdated={setHamyarRooms}
                 />
               )}
@@ -448,7 +1080,7 @@ export function SchoolCrmApp() {
 
               {activeTab === "management" && (
                 <div className="space-y-6">
-                  <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1">
+                  <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 flex-wrap">
                     <button
                       onClick={() => setManagementSubTab("attendance")}
                       className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
@@ -497,7 +1129,7 @@ export function SchoolCrmApp() {
 
                   {managementSubTab === "attendance" && (
                     <AttendancePanel
-                      classes={SCHOOL_CLASSES}
+                      classes={classesList}
                       students={students}
                       onAuditLog={(action, details) =>
                         addAuditLog(action, details)
@@ -510,37 +1142,77 @@ export function SchoolCrmApp() {
                         classes={classesList}
                         staff={staff}
                         students={students}
-                        onAddClass={(cls) => {
-                          setClassesList((prev) => [cls, ...prev]);
-                          addAuditLog(
-                            "ایجاد کلاس جدید",
-                            `کلاس ${cls.title} به مدرسه اضافه شد.`
+                        staffPasswords={staffPasswords}
+                        studentPasswords={studentPasswords}
+                        currentRole={currentUser.role}
+                        currentUserId={currentUser.userId}
+                        isGhostMode={isGhostActive}
+                        onSendLetterTo={(person) => openLetterModal(person)}
+                        onRosterAction={runRosterAction}
+                        onAddClass={async (cls) => {
+                          await runRosterAction(
+                            {
+                              action: "create_class",
+                              title: cls.title,
+                              grade: cls.grade,
+                              field: cls.field,
+                              homeroomTeacher: cls.homeroomTeacher,
+                              capacity: cls.capacity,
+                              roomNumber: cls.roomNumber,
+                            },
+                            `کلاس ${cls.title} با موفقیت اضافه شد.`
                           );
                         }}
-                        onAddStaff={(member) => {
-                          setStaff((prev) => [member, ...prev]);
-                          addAuditLog(
-                            "افزودن عضو جدید کادر",
-                            `${member.name} اضافه شد.`
+                        onAddStaff={async (member) => {
+                          await runRosterAction(
+                            {
+                              action: "create_staff",
+                              name: member.name,
+                              role: member.role,
+                              roleTitle: member.roleTitle,
+                              department: member.department,
+                              phone: member.phone,
+                              nationalId: member.nationalId,
+                              assignedClasses: member.assignedClasses,
+                            },
+                            `${member.name} به کادر مدرسه اضافه شد.`
                           );
                         }}
-                        onAddStudent={(student) => {
-                          setStudents((prev) => [student, ...prev]);
-                          addAuditLog(
-                            "ثبت‌نام دانش‌آموز جدید",
-                            `${student.name} ثبت شد.`
+                        onAddStudent={async (student) => {
+                          await runRosterAction(
+                            {
+                              action: "create_student",
+                              name: student.name,
+                              nationalId: student.nationalId,
+                              classId: student.classId,
+                              parentPhone: student.parentPhone,
+                            },
+                            `دانش‌آموز ${student.name} ثبت‌نام شد.`
                           );
                         }}
                       />
                     )}
                   {managementSubTab === "subjects" &&
                     currentUser.role !== "teacher" && (
-                      <SubjectsPanel staff={staff} />
+                      <SubjectsPanel
+                        staff={staff}
+                        canEdit={
+                          currentUser.role === "admin" ||
+                          currentUser.role === "deputy"
+                        }
+                        onNotify={notifyUpdate}
+                      />
                     )}
                   {managementSubTab === "schedule" && (
                     <SchedulePanel
-                      slots={SCHEDULE_SLOTS}
-                      classes={SCHOOL_CLASSES}
+                      slots={scheduleSlots}
+                      classes={classesList}
+                      staff={staff}
+                      canEdit={
+                        currentUser.role === "admin" ||
+                        currentUser.role === "deputy"
+                      }
+                      onRosterAction={runRosterAction}
                       onJoinOnlineClass={() => setActiveTab("online-class")}
                     />
                   )}
@@ -563,7 +1235,7 @@ export function SchoolCrmApp() {
                 (currentUser.role === "admin" ||
                   currentUser.role === "deputy") && (
                   <div className="space-y-6">
-                    <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 no-print">
+                    <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 no-print flex-wrap">
                       <button
                         onClick={() => setReportsSubTab("report-cards")}
                         className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
@@ -597,15 +1269,24 @@ export function SchoolCrmApp() {
                     </div>
 
                     {reportsSubTab === "report-cards" && (
-                      <ReportCardPanel students={students} />
+                      <ReportCardPanel
+                        students={students}
+                        classes={classesList}
+                        schoolName={schoolSettings.schoolName}
+                        onNotify={notifyUpdate}
+                      />
                     )}
                     {reportsSubTab === "extras" && (
                       <ExtrasAndSecurityPanel
                         mode="extras"
-                        assignments={ASSIGNMENTS}
+                        assignments={assignments}
                         students={students}
+                        classes={classesList}
                         auditLogs={auditLogs}
                         currentRole={currentUser.role}
+                        schoolSettings={schoolSettings}
+                        onRosterAction={runRosterAction}
+                        onNotify={notifyUpdate}
                         onAuditLog={(action, details, severity) =>
                           addAuditLog(action, details, severity)
                         }
@@ -614,10 +1295,14 @@ export function SchoolCrmApp() {
                     {reportsSubTab === "security" && (
                       <ExtrasAndSecurityPanel
                         mode="security"
-                        assignments={ASSIGNMENTS}
+                        assignments={assignments}
                         students={students}
+                        classes={classesList}
                         auditLogs={auditLogs}
                         currentRole={currentUser.role}
+                        schoolSettings={schoolSettings}
+                        onRosterAction={runRosterAction}
+                        onNotify={notifyUpdate}
                         onAuditLog={(action, details, severity) =>
                           addAuditLog(action, details, severity)
                         }
@@ -629,6 +1314,111 @@ export function SchoolCrmApp() {
           )}
         </main>
       </div>
+
+      {/* Floating Update / Loading Toast */}
+      {updateBanner.state !== "idle" && (
+        <div
+          className={`fixed bottom-5 left-5 z-[60] px-4 py-3 rounded-2xl border shadow-lg text-xs font-bold inline-flex items-center gap-2.5 no-print transition-all ${
+            updateBanner.state === "updating"
+              ? "bg-white border-[#E8EAEF] text-[#111827]"
+              : updateBanner.state === "success"
+              ? "bg-emerald-600 border-emerald-500 text-white"
+              : "bg-rose-600 border-rose-500 text-white"
+          }`}
+        >
+          {updateBanner.state === "updating" && (
+            <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+          )}
+          {updateBanner.state === "success" && (
+            <CheckCircle2 className="w-4 h-4" />
+          )}
+          {updateBanner.state === "error" && (
+            <AlertCircle className="w-4 h-4" />
+          )}
+          <span>{updateBanner.message}</span>
+        </div>
+      )}
+
+      {/* Self Profile Edit Modal */}
+      {showProfileModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveProfile}
+            className="card-clean w-full max-w-sm p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">ویرایش نام و مشخصات من</h3>
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(false)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">
+                نام و نام خانوادگی نمایشی
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                placeholder="نام خود را وارد کنید..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+            {!isStudentMode && !currentUser.isSupervisor && (
+              <>
+                {currentUser.role === "admin" && (
+                  <div>
+                    <label className="block font-semibold mb-1">
+                      عنوان سمت
+                    </label>
+                    <input
+                      type="text"
+                      value={profileRoleTitle}
+                      onChange={(e) => setProfileRoleTitle(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block font-semibold mb-1">شماره تماس</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                  />
+                </div>
+              </>
+            )}
+            {profileMsg && (
+              <div
+                className={`p-2.5 rounded-xl font-semibold ${
+                  profileMsg.ok
+                    ? "bg-[#0F766E]/10 text-[#0F766E]"
+                    : "bg-rose-500/10 text-rose-600"
+                }`}
+              >
+                {profileMsg.text}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {savingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
+              {savingProfile ? "در حال بروزرسانی..." : "ذخیره و بروزرسانی نام"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Change Password Modal */}
       {showPasswordModal && (
@@ -660,12 +1450,12 @@ export function SchoolCrmApp() {
             </div>
             <div>
               <label className="block font-semibold mb-1">
-                رمز عبور جدید (حداقل ۶ کاراکتر)
+                رمز عبور جدید (حداقل ۴ کاراکتر)
               </label>
               <input
                 type="password"
                 required
-                minLength={6}
+                minLength={4}
                 dir="ltr"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -679,11 +1469,415 @@ export function SchoolCrmApp() {
             )}
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#0F766E] text-white font-bold cursor-pointer"
+              disabled={savingPassword}
+              className="w-full py-2.5 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              ذخیره رمز جدید
+              {savingPassword && <Loader2 className="w-4 h-4 animate-spin" />}
+              {savingPassword ? "در حال بروزرسانی..." : "ذخیره رمز جدید"}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Broadcast Instant Message Modal */}
+      {showBroadcastModal && !isStudentMode && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSendBroadcast}
+            className="card-clean w-full max-w-md p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold inline-flex items-center gap-2">
+                <Megaphone className="w-4 h-4 text-[#0F766E]" />
+                انتشار پیام فوری برای همه (نوتیفیکیشن با صدا)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowBroadcastModal(false)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">عنوان پیام</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={broadcastTitle}
+                onChange={(e) => setBroadcastTitle(e.target.value)}
+                placeholder="مثال: اطلاعیه فوری برگزاری کلاس"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">متن پیام</label>
+              <textarea
+                rows={3}
+                required
+                minLength={2}
+                value={broadcastBody}
+                onChange={(e) => setBroadcastBody(e.target.value)}
+                placeholder="متن پیام که درجا به صورت نوتیفیکیشن با صدا نمایش داده می‌شود..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">مخاطبان</label>
+                <select
+                  value={broadcastTarget}
+                  onChange={(e) =>
+                    setBroadcastTarget(
+                      e.target.value as "all" | "students" | "staff"
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="all">همه کاربران</option>
+                  <option value="students">فقط دانش‌آموزان</option>
+                  <option value="staff">فقط کادر و دبیران</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">نوع اعلان</label>
+                <select
+                  value={broadcastPriority}
+                  onChange={(e) =>
+                    setBroadcastPriority(
+                      e.target.value as "normal" | "urgent"
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="normal">عادی</option>
+                  <option value="urgent">فوری / مهم</option>
+                </select>
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={sendingBroadcast}
+              className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {sendingBroadcast ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+              {sendingBroadcast ? "در حال ارسال..." : "ارسال فوری برای همه"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Live Incoming Broadcast Notification Popups */}
+      {livePopups.length > 0 && (
+        <div className="fixed top-5 left-5 z-[70] space-y-2.5 w-80 max-w-[calc(100vw-2rem)] no-print">
+          {livePopups.map((msg) => (
+            <div
+              key={msg.id}
+              className={`card-clean p-4 shadow-xl border-2 text-xs space-y-1.5 ${
+                msg.priority === "urgent"
+                  ? "border-amber-500 bg-amber-50/95 dark:bg-[#1a2232]"
+                  : "border-[#0F766E] bg-white"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 font-extrabold text-sm">
+                  <span
+                    className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                      msg.priority === "urgent"
+                        ? "bg-amber-500 text-white"
+                        : "bg-[#0F766E] text-white"
+                    }`}
+                  >
+                    <BellRing className="w-4 h-4 animate-bounce" />
+                  </span>
+                  <span>{msg.title}</span>
+                </div>
+                <button
+                  onClick={() =>
+                    setLivePopups((prev) => prev.filter((x) => x.id !== msg.id))
+                  }
+                  className="text-[#6B7280] hover:text-[#111827] cursor-pointer p-0.5"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[#111827] leading-relaxed pr-9">{msg.body}</p>
+              <div className="flex items-center justify-between text-[10px] text-[#6B7280] pr-9 pt-1">
+                <span>از طرف: {msg.senderName}</span>
+                <span>
+                  {msg.priority === "urgent" ? "پیام فوری" : "اطلاع‌رسانی زنده"}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Direct Full-Screen Letter Sender Modal */}
+      {showLetterModal && !isStudentMode && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-lg p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold inline-flex items-center gap-2">
+                <Mail className="w-4 h-4 text-[#0F766E]" />
+                ارسال نامه فوری به شخص خاص (تمام‌صفحه)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowLetterModal(false)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendLetter} className="space-y-3.5">
+              <div className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[#6B7280]">از طرف: </span>
+                  <strong className="text-[#0F766E]">
+                    {isGhostActive && !letterUseRealName
+                      ? "مدیریت سامانه"
+                      : currentUser.name}
+                  </strong>
+                </div>
+                {isGhostActive && !currentUser.isSupervisor && (
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={letterUseRealName}
+                      onChange={(e) => setLetterUseRealName(e.target.checked)}
+                      className="accent-[#0F766E]"
+                    />
+                    <span>ارسال با نام خودم ({currentUser.name})</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <label className="block font-semibold">
+                  جستجو و انتخاب گیرنده (دبیر، کادر یا دانش‌آموز)
+                </label>
+                <input
+                  type="text"
+                  value={letterRecipientSearch}
+                  onChange={(e) => setLetterRecipientSearch(e.target.value)}
+                  placeholder="جستجوی نام گیرنده..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB]"
+                />
+                <select
+                  required
+                  value={letterRecipientId}
+                  onChange={(e) => setLetterRecipientId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <optgroup label="معلمان و کادر مدرسه">
+                    {staff
+                      .filter(
+                        (s) =>
+                          !letterRecipientSearch.trim() ||
+                          s.name.includes(letterRecipientSearch.trim()) ||
+                          s.roleTitle.includes(letterRecipientSearch.trim())
+                      )
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.roleTitle})
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="دانش‌آموزان">
+                    {students
+                      .filter(
+                        (st) =>
+                          !letterRecipientSearch.trim() ||
+                          st.name.includes(letterRecipientSearch.trim()) ||
+                          st.classCode
+                            .toLowerCase()
+                            .includes(
+                              letterRecipientSearch.trim().toLowerCase()
+                            )
+                      )
+                      .slice(0, 80)
+                      .map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name} — کلاس {st.classCode}
+                        </option>
+                      ))}
+                  </optgroup>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[#6B7280] block">
+                  پیام‌های آماده سریع:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    {
+                      title: "هشدار صوتی کلاس",
+                      body: "صدایتان در کلاس پخش نمی‌شود؛ لطفاً میکروفون خود را وصل کنید.",
+                    },
+                    {
+                      title: "روشن کردن دوربین",
+                      body: "لطفاً دوربین خود را در کلاس آنلاین روشن کنید.",
+                    },
+                    {
+                      title: "حضور در کلاس آنلاین",
+                      body: "کلاس آغاز شده است؛ لطفاً همین الان وارد کلاس شوید.",
+                    },
+                    {
+                      title: "پیام مدیریت",
+                      body: "لطفاً پس از اتمام جلسه با دفتر مدیریت هماهنگ کنید.",
+                    },
+                  ].map((preset) => (
+                    <button
+                      key={preset.title}
+                      type="button"
+                      onClick={() => {
+                        setLetterTitle(preset.title);
+                        setLetterBody(preset.body);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 text-[11px] font-semibold cursor-pointer"
+                    >
+                      + {preset.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">عنوان نامه</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={letterTitle}
+                  onChange={(e) => setLetterTitle(e.target.value)}
+                  placeholder="مثال: یادآوری وصل کردن میکروفون"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold mb-1">متن نامه</label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={2}
+                  value={letterBody}
+                  onChange={(e) => setLetterBody(e.target.value)}
+                  placeholder="این متن کل صفحه گیرنده را با صدا می‌گیرد تا متوجه شود..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={sendingLetter}
+                className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                {sendingLetter ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                {sendingLetter ? "در حال ارسال نامه..." : "ارسال نامه تمام‌صفحه"}
+              </button>
+            </form>
+
+            {sentLetters.length > 0 && (
+              <div className="pt-3 border-t border-[#E8EAEF] space-y-2">
+                <div className="font-bold text-[#6B7280]">
+                  آخرین نامه‌های ارسالی شما ({sentLetters.length})
+                </div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {sentLetters.slice(0, 6).map((l) => (
+                    <div
+                      key={l.id}
+                      className="p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">
+                          به: {l.recipientName} — {l.title}
+                        </div>
+                        <div className="text-[11px] text-[#6B7280] truncate">
+                          {l.body}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          l.readAt
+                            ? "bg-emerald-500/10 text-emerald-600"
+                            : "bg-amber-500/10 text-amber-600"
+                        }`}
+                      >
+                        {l.readAt ? "خوانده شد" : "در انتظار"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Full-Screen Incoming Direct Letter Overlay */}
+      {unreadLetters.length > 0 && (
+        <div className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+          <div className="card-clean w-full max-w-xl p-8 space-y-6 border-2 border-[#0F766E] shadow-2xl text-center">
+            <div className="w-16 h-16 rounded-2xl bg-[#0F766E] text-white flex items-center justify-center mx-auto shadow-lg">
+              <BellRing className="w-8 h-8 animate-bounce" />
+            </div>
+
+            <div className="space-y-2">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 text-amber-700 text-xs font-extrabold">
+                <span>نامه فوری مستقیم</span>
+                {unreadLetters.length > 1 && (
+                  <span>({unreadLetters.length} نامه جدید)</span>
+                )}
+              </div>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-[#111827]">
+                {unreadLetters[0].title}
+              </h2>
+            </div>
+
+            <div className="p-5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] text-sm sm:text-base leading-relaxed text-[#111827] font-medium">
+              {unreadLetters[0].body}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-[#6B7280]">
+              <span className="px-3.5 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] font-extrabold">
+                از طرف: {unreadLetters[0].senderName} (
+                {unreadLetters[0].senderRoleTitle})
+              </span>
+              <span className="font-mono tabular-nums">
+                {new Intl.DateTimeFormat("fa-IR", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }).format(new Date(unreadLetters[0].createdAt))}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={acknowledgingLetter}
+              onClick={() => handleAcknowledgeLetter(unreadLetters[0])}
+              className="w-full py-3.5 rounded-2xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {acknowledgingLetter && (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              )}
+              {acknowledgingLetter
+                ? "در حال ثبت..."
+                : "متوجه شدم و بستن نامه"}
+            </button>
+          </div>
         </div>
       )}
     </div>

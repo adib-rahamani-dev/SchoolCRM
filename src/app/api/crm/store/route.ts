@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
+import { getSessionFromRequest } from "@/lib/rosterServer";
 import { dispatchParentSms } from "@/lib/sms";
 
 const alertSchema = z.object({
@@ -70,13 +71,17 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+      const session = getSessionFromRequest(request);
       const db = await readSchoolDb();
       const announcement = {
         id: `ann-${Date.now()}`,
         title: parsed.data.title,
         body: parsed.data.body,
         targetClass: parsed.data.targetClass,
-        author: parsed.data.author,
+        author:
+          session?.ghostMode || session?.isSupervisor
+            ? "مدیریت سامانه"
+            : parsed.data.author,
         createdAt: new Date().toISOString(),
       };
       db.announcements = [announcement, ...db.announcements].slice(0, 100);
@@ -197,6 +202,104 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json(
       { ok: false, error: "خطا در ذخیره اطلاعات." },
+      { status: 500 }
+    );
+  }
+}
+
+const subjectUpdateSchema = z.object({
+  type: z.literal("subject"),
+  id: z.string().min(1),
+  title: z.string().min(2).max(100),
+  code: z.string().min(2).max(30),
+  coefficient: z.number().int().min(1).max(10),
+  grade: z.string().min(2).max(40),
+  teacherName: z.string().min(2).max(100),
+});
+
+export async function PATCH(request: Request) {
+  try {
+    const session = getSessionFromRequest(request);
+    if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی ویرایش درس فقط برای مدیر یا معاون مجاز است." },
+        { status: 403 }
+      );
+    }
+
+    const body = await request.json();
+    const parsed = subjectUpdateSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { ok: false, error: "اطلاعات ویرایش درس نامعتبر است." },
+        { status: 400 }
+      );
+    }
+
+    const db = await readSchoolDb();
+    const idx = db.subjects.findIndex((s) => s.id === parsed.data.id);
+    if (idx === -1) {
+      return NextResponse.json(
+        { ok: false, error: "درس مورد نظر یافت نشد." },
+        { status: 404 }
+      );
+    }
+
+    db.subjects[idx] = {
+      id: parsed.data.id,
+      title: parsed.data.title,
+      code: parsed.data.code.toUpperCase(),
+      coefficient: parsed.data.coefficient,
+      grade: parsed.data.grade,
+      teacherName: parsed.data.teacherName,
+    };
+    await writeSchoolDb(db);
+    return NextResponse.json({ ok: true, subject: db.subjects[idx] });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "خطا در بروزرسانی درس." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const session = getSessionFromRequest(request);
+    if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی حذف فقط برای مدیر یا معاون مجاز است." },
+        { status: 403 }
+      );
+    }
+
+    const url = new URL(request.url);
+    const type = url.searchParams.get("type");
+    const id = url.searchParams.get("id");
+    if (!type || !id) {
+      return NextResponse.json(
+        { ok: false, error: "شناسه یا نوع رکورد مشخص نیست." },
+        { status: 400 }
+      );
+    }
+
+    const db = await readSchoolDb();
+    if (type === "subject") {
+      db.subjects = db.subjects.filter((s) => s.id !== id);
+    } else if (type === "announcement") {
+      db.announcements = db.announcements.filter((a) => a.id !== id);
+    } else {
+      return NextResponse.json(
+        { ok: false, error: "نوع حذف پشتیبانی نمی‌شود." },
+        { status: 400 }
+      );
+    }
+
+    await writeSchoolDb(db);
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "خطا در حذف رکورد." },
       { status: 500 }
     );
   }
