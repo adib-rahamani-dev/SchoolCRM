@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ConnectionQuality,
+  LocalVideoTrack,
   Room,
   RoomEvent,
   Track,
@@ -18,6 +19,8 @@ import {
   MicOff,
   Video,
   VideoOff,
+  SwitchCamera,
+  Loader2,
   MonitorUp,
   LogOut,
   Users,
@@ -84,6 +87,13 @@ export function LiveKitClassroom({
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
   const [screenOn, setScreenOn] = useState(false);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const [switchingCamera, setSwitchingCamera] = useState(false);
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
+  const [isTouchOrMobile, setIsTouchOrMobile] = useState(false);
+  const [cameraSwitchError, setCameraSwitchError] = useState<string | null>(
+    null
+  );
   const [sideTab, setSideTab] = useState<"participants" | "chat">(
     "participants"
   );
@@ -114,6 +124,49 @@ export function LiveKitClassroom({
   const lastPingMsRef = useRef<number | undefined>(undefined);
   const [localPingMs, setLocalPingMs] = useState<number | undefined>(undefined);
   const activeSpeakerIdsRef = useRef<Set<string>>(new Set());
+  const switchingCameraRef = useRef(false);
+
+  const refreshVideoDevices = useCallback(async () => {
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices?.enumerateDevices
+      ) {
+        return;
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter((d) => d.kind === "videoinput");
+      setHasMultipleCameras(videoInputs.length > 1);
+    } catch {
+      // Ignore device enumeration errors in restricted environments
+    }
+  }, []);
+
+  useEffect(() => {
+    const coarsePointer =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(pointer: coarse)")?.matches;
+    const touchPoints =
+      typeof navigator !== "undefined" && (navigator.maxTouchPoints ?? 0) > 0;
+    const mobileUa =
+      typeof navigator !== "undefined" &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    setIsTouchOrMobile(Boolean(coarsePointer || touchPoints || mobileUa));
+
+    void refreshVideoDevices();
+    const mediaDevices =
+      typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    mediaDevices?.addEventListener?.("devicechange", refreshVideoDevices);
+    return () => {
+      mediaDevices?.removeEventListener?.("devicechange", refreshVideoDevices);
+    };
+  }, [refreshVideoDevices]);
+
+  useEffect(() => {
+    if (camOn) {
+      void refreshVideoDevices();
+    }
+  }, [camOn, refreshVideoDevices]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -485,8 +538,152 @@ export function LiveKitClassroom({
   const toggleCam = async () => {
     if (!lkRoomRef.current) return;
     const next = !camOn;
-    await lkRoomRef.current.localParticipant.setCameraEnabled(next);
-    setCamOn(next);
+    setCameraSwitchError(null);
+    try {
+      await lkRoomRef.current.localParticipant.setCameraEnabled(
+        next,
+        next ? { facingMode } : undefined
+      );
+      setCamOn(next);
+      if (next) {
+        const pub = lkRoomRef.current.localParticipant.getTrackPublication(
+          Track.Source.Camera
+        );
+        if (pub?.track instanceof LocalVideoTrack) {
+          if (localVideoRef.current) {
+            pub.track.attach(localVideoRef.current);
+          }
+          const detectedFacing =
+            pub.track.mediaStreamTrack?.getSettings?.().facingMode;
+          if (detectedFacing === "user" || detectedFacing === "environment") {
+            setFacingMode(detectedFacing);
+          }
+        }
+        void refreshVideoDevices();
+      }
+    } catch (err) {
+      setCameraSwitchError(
+        err instanceof Error && err.message
+          ? `خطا در دسترسی به دوربین: ${err.message}`
+          : "دسترسی به دوربین با خطا مواجه شد."
+      );
+    }
+  };
+
+  const switchCamera = async () => {
+    const lkRoom = lkRoomRef.current;
+    if (!lkRoom || !camOn || switchingCameraRef.current) return;
+
+    const camPub = lkRoom.localParticipant.getTrackPublication(
+      Track.Source.Camera
+    );
+    const track = camPub?.track;
+    if (!(track instanceof LocalVideoTrack)) {
+      setCameraSwitchError("دوربین فعالی برای تغییر یافت نشد.");
+      return;
+    }
+
+    switchingCameraRef.current = true;
+    setSwitchingCamera(true);
+    setCameraSwitchError(null);
+
+    const nextFacing: "user" | "environment" =
+      facingMode === "user" ? "environment" : "user";
+    const previousDeviceId = track.mediaStreamTrack?.getSettings?.().deviceId;
+
+    try {
+      let switched = false;
+
+      // Primary: LiveKit LocalVideoTrack.restartTrack({ facingMode })
+      // Works reliably on iOS Safari & Android Chrome (including inside iframes)
+      // and cleanly stops the old MediaStreamTrack before replacing the sender track.
+      try {
+        await track.restartTrack({ facingMode: nextFacing });
+        const newSettings = track.mediaStreamTrack?.getSettings?.();
+        const newDeviceId = newSettings?.deviceId;
+        if (
+          (newDeviceId && newDeviceId !== previousDeviceId) ||
+          newSettings?.facingMode === nextFacing
+        ) {
+          switched = true;
+          setFacingMode(
+            newSettings?.facingMode === "environment"
+              ? "environment"
+              : newSettings?.facingMode === "user"
+              ? "user"
+              : nextFacing
+          );
+        }
+      } catch {
+        // Fall back to explicit videoinput deviceId switching below
+      }
+
+      // Fallback: Room.switchActiveDevice("videoinput", targetDeviceId)
+      if (!switched && navigator.mediaDevices?.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter((d) => d.kind === "videoinput");
+        setHasMultipleCameras(videoInputs.length > 1);
+
+        if (videoInputs.length > 1) {
+          const currentIdx = videoInputs.findIndex(
+            (d) => d.deviceId === previousDeviceId
+          );
+          const targetDevice =
+            currentIdx >= 0
+              ? videoInputs[(currentIdx + 1) % videoInputs.length]
+              : videoInputs.find((d) => d.deviceId !== previousDeviceId) ??
+                videoInputs[0];
+
+          if (targetDevice && targetDevice.deviceId !== previousDeviceId) {
+            await lkRoom.switchActiveDevice(
+              "videoinput",
+              targetDevice.deviceId
+            );
+            switched = true;
+            const updatedTrack = lkRoom.localParticipant.getTrackPublication(
+              Track.Source.Camera
+            )?.track;
+            const updatedFacing =
+              updatedTrack instanceof LocalVideoTrack
+                ? updatedTrack.mediaStreamTrack?.getSettings?.().facingMode
+                : undefined;
+            setFacingMode(
+              updatedFacing === "environment"
+                ? "environment"
+                : updatedFacing === "user"
+                ? "user"
+                : nextFacing
+            );
+          }
+        }
+      }
+
+      if (!switched) {
+        setCameraSwitchError(
+          "دوربین دیگری روی این دستگاه در دسترس نیست یا امکان تغییر دوربین وجود ندارد."
+        );
+        return;
+      }
+
+      const activePub = lkRoom.localParticipant.getTrackPublication(
+        Track.Source.Camera
+      );
+      if (
+        activePub?.track instanceof LocalVideoTrack &&
+        localVideoRef.current
+      ) {
+        activePub.track.attach(localVideoRef.current);
+      }
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message ? ` (${err.message})` : "";
+      setCameraSwitchError(
+        `تغییر دوربین ناموفق بود؛ دوربین فعلی فعال باقی ماند.${detail}`
+      );
+    } finally {
+      switchingCameraRef.current = false;
+      setSwitchingCamera(false);
+    }
   };
 
   const toggleScreen = async () => {
@@ -712,6 +909,20 @@ export function LiveKitClassroom({
         </div>
       )}
 
+      {cameraSwitchError && (
+        <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-700 text-xs font-bold flex items-center justify-between gap-2">
+          <span>{cameraSwitchError}</span>
+          <button
+            type="button"
+            onClick={() => setCameraSwitchError(null)}
+            className="p-1 rounded-lg hover:bg-amber-500/15 cursor-pointer shrink-0"
+            aria-label="بستن پیام خطا"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Native Video Stage + Live Participants & Chat */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-3 space-y-4">
@@ -729,8 +940,24 @@ export function LiveKitClassroom({
                   playsInline
                   className={`w-full h-full object-cover ${
                     camOn ? "block" : "hidden"
-                  }`}
+                  } ${facingMode === "user" ? "scale-x-[-1]" : ""}`}
                 />
+                {camOn && (isTouchOrMobile || hasMultipleCameras) && (
+                  <button
+                    type="button"
+                    onClick={switchCamera}
+                    disabled={switchingCamera}
+                    title="تغییر دوربین (جلو / عقب)"
+                    aria-label="تغییر دوربین"
+                    className="absolute top-2 left-2 p-2 rounded-xl bg-black/65 hover:bg-black/80 text-white border border-white/15 backdrop-blur-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    {switchingCamera ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <SwitchCamera className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
                 {!camOn && (
                   <div className="text-center space-y-2 text-slate-400">
                     <div className="w-14 h-14 rounded-2xl bg-[#0F766E]/20 text-emerald-400 flex items-center justify-center mx-auto text-xl font-extrabold">
@@ -778,6 +1005,23 @@ export function LiveKitClassroom({
                 )}
                 {camOn ? "خاموش کردن دوربین" : "روشن کردن دوربین"}
               </button>
+
+              {camOn && (isTouchOrMobile || hasMultipleCameras) && (
+                <button
+                  type="button"
+                  onClick={switchCamera}
+                  disabled={switchingCamera}
+                  title="تغییر دوربین (جلو / عقب)"
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 bg-white/10 text-white hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  {switchingCamera ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <SwitchCamera className="w-4 h-4" />
+                  )}
+                  {switchingCamera ? "در حال تغییر..." : "تغییر دوربین"}
+                </button>
+              )}
 
               <button
                 onClick={toggleScreen}
