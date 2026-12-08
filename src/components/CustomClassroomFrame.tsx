@@ -28,6 +28,7 @@ import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import type { ChatMessageColor, RoomChatMessage } from "@/types/crm";
 import { CHAT_COLOR_OPTIONS, getChatColorStyle } from "@/lib/chatColors";
 import { getClientHintPingMs, getPingBadgeStyle } from "@/lib/netQuality";
+import { AttendanceVerificationPrompt } from "@/components/AttendanceVerificationPrompt";
 
 interface CustomClassroomFrameProps {
   room: HamyarRoom;
@@ -35,6 +36,7 @@ interface CustomClassroomFrameProps {
   participantId: string;
   participantName: string;
   isStudentMode: boolean;
+  checkIntervalMinutes?: number;
   onExit: () => void;
   onRefreshEmbed: () => void;
   onToggleLock?: () => void;
@@ -47,6 +49,7 @@ export function CustomClassroomFrame({
   participantId,
   participantName,
   isStudentMode,
+  checkIntervalMinutes = 10,
   onExit,
   onRefreshEmbed,
   onToggleLock,
@@ -268,6 +271,12 @@ export function CustomClassroomFrame({
         participantName,
         role: isStudentMode ? "student" : "host",
         pingMs: getClientHintPingMs(),
+        online: typeof navigator !== "undefined" ? navigator.onLine : true,
+        tabVisible:
+          typeof document !== "undefined"
+            ? document.visibilityState === "visible"
+            : true,
+        hamyarStatus: room.state || "open",
       }),
     })
       .then((r) => r.json())
@@ -312,14 +321,21 @@ export function CustomClassroomFrame({
           participantName,
           role: isStudentMode ? "student" : "host",
           pingMs: lastPingMsRef.current ?? getClientHintPingMs(),
+          rttMs: lastPingMsRef.current,
+          online: typeof navigator !== "undefined" ? navigator.onLine : true,
+          tabVisible:
+            typeof document !== "undefined"
+              ? document.visibilityState === "visible"
+              : true,
+          hamyarStatus: room.state || "open",
         }),
       })
         .then(() => {
           const rtt = Math.round(performance.now() - hbStart);
-          lastPingMsRef.current = getClientHintPingMs() ?? rtt;
+          lastPingMsRef.current = rtt;
         })
         .catch(() => {});
-    }, 20000);
+    }, 10000);
 
     window.addEventListener("beforeunload", sendExitBeacon);
     return () => {
@@ -852,6 +868,14 @@ export function CustomClassroomFrame({
           </div>
         )}
       </div>
+
+      <AttendanceVerificationPrompt
+        enabled={isStudentMode}
+        roomId={room.id}
+        participantId={participantId}
+        recordIdRef={recordIdRef}
+        checkIntervalMinutes={checkIntervalMinutes}
+      />
     </div>
   );
 }

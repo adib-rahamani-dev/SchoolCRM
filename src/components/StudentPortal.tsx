@@ -30,6 +30,7 @@ interface StudentPortalProps {
   exams: OnlineExam[];
   scheduleSlots: ScheduleSlot[];
   canAccessClassroom?: boolean;
+  checkIntervalMinutes?: number;
   onAuditLog: (
     action: string,
     details: string,
@@ -43,6 +44,7 @@ export function StudentPortal({
   exams,
   scheduleSlots,
   canAccessClassroom = true,
+  checkIntervalMinutes = 10,
   onAuditLog,
 }: StudentPortalProps) {
   const [view, setView] = useState<
@@ -299,6 +301,7 @@ export function StudentPortal({
           externalUserId={student.id}
           canCreateClass={false}
           canAccessClassroom={canAccessClassroom}
+          checkIntervalMinutes={checkIntervalMinutes}
         />
       )}
 

@@ -170,6 +170,7 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     academicYear: z.string().min(2).max(30),
     welcomeBanner: z.string().max(300).default(""),
     allowStudentNameEdit: z.boolean().default(false),
+    attendanceCheckIntervalMinutes: z.number().int().min(5).max(30).optional(),
   }),
   z.object({
     action: z.literal("append_audit"),
@@ -960,6 +961,10 @@ export async function POST(request: Request) {
           academicYear: cleanPlainText(data.academicYear),
           welcomeBanner: cleanPlainText(data.welcomeBanner),
           allowStudentNameEdit: data.allowStudentNameEdit,
+          attendanceCheckIntervalMinutes:
+            data.attendanceCheckIntervalMinutes ??
+            db.schoolSettings.attendanceCheckIntervalMinutes ??
+            10,
         };
         appendDbAuditLog(
           db,

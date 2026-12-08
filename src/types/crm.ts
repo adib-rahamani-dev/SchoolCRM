@@ -180,6 +180,7 @@ export interface SchoolSettings {
   academicYear: string;
   welcomeBanner: string;
   allowStudentNameEdit: boolean;
+  attendanceCheckIntervalMinutes?: number;
 }
 
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
@@ -187,6 +188,7 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   academicYear: "۱۴۰۵-۱۴۰۶",
   welcomeBanner: "",
   allowStudentNameEdit: false,
+  attendanceCheckIntervalMinutes: 10,
 };
 
 export interface MaintenanceModeConfig {

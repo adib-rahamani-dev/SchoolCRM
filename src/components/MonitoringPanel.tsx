@@ -26,6 +26,11 @@ import type { AuditEvent } from "@/lib/security";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import { getPingBadgeStyle } from "@/lib/netQuality";
+import {
+  CLASS_PERIODS,
+  getConnectionBadge,
+  getTehranTimeString,
+} from "@/lib/tehranTime";
 
 interface SystemMetrics {
   cpuCount: number;
@@ -120,8 +125,9 @@ export function MonitoringPanel({
   const [totalCompleted, setTotalCompleted] = useState(0);
   const [lastSampledTime, setLastSampledTime] = useState<string>("");
 
-  const [pollIntervalMs, setPollIntervalMs] = useState<number>(4000);
+  const [pollIntervalMs, setPollIntervalMs] = useState<number>(6000);
   const [checking, setChecking] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [wafResult, setWafResult] = useState<string | null>(null);
 
   // Interactive Inspection & Filters
@@ -149,13 +155,8 @@ export function MonitoringPanel({
       setTotalOnline(Number(sysRes.totalOnlineInSchool ?? 0));
       setTotalOffline(Number(sysRes.totalOfflineInSchool ?? 0));
       setTotalCompleted(Number(sysRes.totalCompletedSessions ?? 0));
-      setLastSampledTime(
-        new Intl.DateTimeFormat("fa-IR", {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }).format(new Date())
-      );
+      setSyncWarning(null);
+      setLastSampledTime(getTehranTimeString());
     },
     []
   );
@@ -170,9 +171,13 @@ export function MonitoringPanel({
         .then(({ ok, d }) => {
           if (ok && d.ok) {
             applySystemPayload(d, Math.round(performance.now() - sysStart));
+          } else {
+            setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
+        });
 
       const hamyarStart = performance.now();
       const hamyarPromise = includeHamyar
@@ -216,9 +221,15 @@ export function MonitoringPanel({
         .then(({ ok, d }) => {
           if (active && ok && d.ok) {
             applySystemPayload(d, Math.round(performance.now() - sysStart));
+          } else if (active) {
+            setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active) {
+            setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
+          }
+        });
 
       if (withHamyar) {
         const hamyarStart = performance.now();
@@ -399,8 +410,8 @@ export function MonitoringPanel({
             onChange={(e) => setPollIntervalMs(Number(e.target.value))}
             className="px-3 py-1.5 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] font-semibold"
           >
-            <option value={4000}>بروزرسانی زنده: هر ۴ ثانیه</option>
-            <option value={10000}>بروزرسانی: هر ۱۰ ثانیه</option>
+            <option value={6000}>بروزرسانی زنده: هر ۶ ثانیه</option>
+            <option value={8000}>بروزرسانی: هر ۸ ثانیه</option>
             <option value={0}>بروزرسانی دستی</option>
           </select>
           <button
@@ -557,11 +568,18 @@ export function MonitoringPanel({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Live Participants Feed */}
         <div className="lg:col-span-2 card-clean overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E8EAEF] flex items-center justify-between">
-            <h3 className="text-sm font-bold inline-flex items-center gap-2">
-              <Radio className="w-4 h-4 text-emerald-600" />
-              افراد آنلاین و تردد لحظه‌ای کلاس‌ها ({liveParticipants.length})
-            </h3>
+          <div className="px-5 py-4 border-b border-[#E8EAEF] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-bold inline-flex items-center gap-2">
+                <Radio className="w-4 h-4 text-emerald-600" />
+                افراد آنلاین و تردد لحظه‌ای کلاس‌ها ({liveParticipants.length})
+              </h3>
+              {syncWarning && (
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-700">
+                  {syncWarning}
+                </span>
+              )}
+            </div>
             <span className="text-[11px] text-[#6B7280] tabular-nums">
               بروزرسانی هر {pollIntervalMs > 0 ? `${pollIntervalMs / 1000} ثانیه` : "دستی"}
             </span>
@@ -571,33 +589,73 @@ export function MonitoringPanel({
               در حال حاضر شرکت‌کننده‌ای در کلاس آنلاین حضور ندارد.
             </div>
           ) : (
-            <div className="divide-y divide-[#E8EAEF] max-h-80 overflow-y-auto text-xs">
-              {liveParticipants.map((p) => (
-                <div
-                  key={p.id}
-                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#F8F9FB]"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        p.status === "in_class"
-                          ? "bg-emerald-500 animate-pulse"
-                          : "bg-amber-500"
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">
-                        {p.participantName}
-                      </div>
-                      <div className="text-[11px] text-[#6B7280] truncate">
-                        {p.roomTitle} • ورود: {formatClockFa(p.enteredAt)}
+            <div className="divide-y divide-[#E8EAEF] max-h-96 overflow-y-auto text-xs">
+              {liveParticipants.map((p) => {
+                const conn = getConnectionBadge(p.lastSeenAt, {
+                  pingMs: p.rttMs ?? p.pingMs,
+                  online: p.online,
+                  status: p.status,
+                });
+                const vers = p.verifications || [];
+                const confirmedCount = vers.filter(
+                  (v) => v.status === "confirmed"
+                ).length;
+                const missedCount = vers.filter(
+                  (v) => v.status === "missed"
+                ).length;
+                const periodLabel = p.period
+                  ? CLASS_PERIODS.find((cp) => cp.id === p.period)?.label
+                  : null;
+                const pb = getPingBadgeStyle(p.rttMs ?? p.pingMs);
+
+                return (
+                  <div
+                    key={p.id}
+                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#F8F9FB]"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${conn.dotClass}`}
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold truncate">
+                            {p.participantName}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px] font-bold">
+                            {p.roleLabel ||
+                              (p.role === "student" ? "دانش‌آموز" : "دبیر")}
+                          </span>
+                          {p.classCode && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#F4F5F7] text-[#6B7280] text-[10px] font-semibold">
+                              کلاس {p.classCode}
+                            </span>
+                          )}
+                          {periodLabel && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 text-[10px] font-semibold">
+                              {periodLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#6B7280] truncate">
+                          {p.roomTitle} • ورود (تهران):{" "}
+                          {getTehranTimeString(p.enteredAt)}
+                          {vers.length > 0 && (
+                            <span
+                              className={`mr-2 font-semibold ${
+                                missedCount > 0
+                                  ? "text-rose-600"
+                                  : "text-emerald-600"
+                              }`}
+                            >
+                              • تأیید حضور: {confirmedCount} از {vers.length}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                    {(() => {
-                      const pb = getPingBadgeStyle(p.pingMs);
-                      return pb ? (
+                    <div className="flex items-center gap-2 shrink-0 tabular-nums flex-wrap">
+                      {pb && (
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${pb.className}`}
                           dir="ltr"
@@ -605,24 +663,21 @@ export function MonitoringPanel({
                         >
                           {pb.label}
                         </span>
-                      ) : null;
-                    })()}
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] font-mono">
-                      <Clock className="w-3 h-3" />
-                      {formatDuration(p.durationSeconds)}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        p.status === "in_class"
-                          ? "bg-emerald-500/10 text-emerald-600"
-                          : "bg-amber-500/10 text-amber-600"
-                      }`}
-                    >
-                      {p.status === "in_class" ? "در کلاس" : "قطع موقت"}
-                    </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#6B7280] font-mono">
+                        <Clock className="w-3 h-3" />
+                        {formatDuration(p.durationSeconds)}
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1.5 ${conn.badgeClass}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${conn.dotClass}`} />
+                        {conn.label}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

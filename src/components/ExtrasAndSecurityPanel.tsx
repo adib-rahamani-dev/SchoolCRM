@@ -89,6 +89,10 @@ export function ExtrasAndSecurityPanel({
     settingsDraft.welcomeBanner ?? schoolSettings.welcomeBanner;
   const allowStudentNameEdit =
     settingsDraft.allowStudentNameEdit ?? schoolSettings.allowStudentNameEdit;
+  const attendanceCheckIntervalMinutes =
+    settingsDraft.attendanceCheckIntervalMinutes ??
+    schoolSettings.attendanceCheckIntervalMinutes ??
+    10;
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Assignments State
@@ -185,6 +189,7 @@ export function ExtrasAndSecurityPanel({
           academicYear: academicYear.trim() || "۱۴۰۵-۱۴۰۶",
           welcomeBanner: welcomeBanner.trim(),
           allowStudentNameEdit,
+          attendanceCheckIntervalMinutes,
         },
         "تنظیمات عمومی مدرسه با موفقیت بروزرسانی شد."
       );
@@ -732,6 +737,27 @@ export function ExtrasAndSecurityPanel({
                 دانش‌آموزان اجازه ویرایش نام نمایشی خود را داشته باشند
               </span>
             </label>
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <label className="font-semibold text-[#6B7280]">
+                بازه زمانی پاپ‌آپ «ضمانت حضور» در کلاس آنلاین (دقیقه):
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={30}
+                value={attendanceCheckIntervalMinutes}
+                onChange={(e) =>
+                  setSettingsDraft((prev) => ({
+                    ...prev,
+                    attendanceCheckIntervalMinutes: Math.min(
+                      30,
+                      Math.max(5, Number(e.target.value) || 10)
+                    ),
+                  }))
+                }
+                className="w-20 px-3 py-1.5 rounded-xl border border-[#E8EAEF] font-mono text-center"
+              />
+            </div>
             <button
               type="submit"
               disabled={savingSettings}

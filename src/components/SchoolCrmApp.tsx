@@ -1218,6 +1218,9 @@ export function SchoolCrmApp() {
               exams={ONLINE_EXAMS}
               scheduleSlots={scheduleSlots}
               canAccessClassroom={canAccessClassroomPerm}
+              checkIntervalMinutes={
+                schoolSettings.attendanceCheckIntervalMinutes ?? 10
+              }
               onAuditLog={(action, details, severity) =>
                 addAuditLog(action, details, severity)
               }
@@ -1250,6 +1253,9 @@ export function SchoolCrmApp() {
                   }
                   canCreateClass={canCreateClassPerm}
                   canAccessClassroom={canAccessClassroomPerm}
+                  checkIntervalMinutes={
+                    schoolSettings.attendanceCheckIntervalMinutes ?? 10
+                  }
                   onRoomsUpdated={setHamyarRooms}
                 />
               )}

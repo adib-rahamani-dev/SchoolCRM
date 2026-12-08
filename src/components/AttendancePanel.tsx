@@ -21,6 +21,12 @@ import type { AttendanceStatus, SchoolClass, Student } from "@/types/crm";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import type { ParentAlertRecord } from "@/lib/db";
 import { getPingBadgeStyle } from "@/lib/netQuality";
+import {
+  CLASS_PERIODS,
+  getConnectionBadge,
+  getTehranDateKey,
+  getTehranTimeString,
+} from "@/lib/tehranTime";
 
 interface AttendancePanelProps {
   classes: SchoolClass[];
@@ -58,39 +64,65 @@ export function AttendancePanel({
 
   const [liveRecords, setLiveRecords] = useState<LiveAttendanceRecord[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    getTehranDateKey()
+  );
+  const [selectedPeriod, setSelectedPeriod] = useState<
+    "all" | "1" | "2" | "3" | "4"
+  >("all");
   const [minDurationMinutes, setMinDurationMinutes] = useState<number>(30);
   const [parentAlerts, setParentAlerts] = useState<ParentAlertRecord[]>([]);
   const [alertNotice, setAlertNotice] = useState<string | null>(null);
 
-  const loadLiveRecords = useCallback(async () => {
-    setLoadingLogs(true);
+  const loadLiveRecords = useCallback(async (silent = false) => {
+    if (!silent) setLoadingLogs(true);
     try {
-      const res = await fetch("/api/attendance/live");
+      const res = await fetch("/api/attendance/live", { cache: "no-store" });
       const data = await res.json();
-      if (res.ok && data.ok) {
-        setLiveRecords(data.records || []);
+      if (res.ok && data.ok && Array.isArray(data.records)) {
+        setLiveRecords(data.records);
+        setSyncWarning(null);
+      } else {
+        setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
       }
+    } catch {
+      setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
     } finally {
-      setLoadingLogs(false);
+      if (!silent) setLoadingLogs(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetch("/api/attendance/live").then((r) => r.json()),
-      fetch("/api/crm/store").then((r) => r.json()),
+      fetch("/api/attendance/live", { cache: "no-store" }).then((r) =>
+        r.json()
+      ),
+      fetch("/api/crm/store", { cache: "no-store" }).then((r) => r.json()),
     ])
       .then(([attData, storeData]) => {
         if (!active) return;
-        if (attData.ok) setLiveRecords(attData.records || []);
+        if (attData.ok && Array.isArray(attData.records)) {
+          setLiveRecords(attData.records);
+          setSyncWarning(null);
+        }
         if (storeData.ok) setParentAlerts(storeData.parentAlerts || []);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) {
+          setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
+        }
+      });
+
+    const timer = setInterval(() => {
+      if (active) void loadLiveRecords(true);
+    }, 6000);
     return () => {
       active = false;
+      clearInterval(timer);
     };
-  }, []);
+  }, [loadLiveRecords]);
 
   const selectedClassObj = useMemo(
     () => classes.find((c) => c.code === selectedClassCode) || null,
@@ -99,10 +131,20 @@ export function AttendancePanel({
 
   const classLiveRecords = useMemo(() => {
     if (!selectedClassCode) return [];
-    return liveRecords.filter((r) =>
-      r.roomTitle.toLowerCase().includes(selectedClassCode.toLowerCase())
-    );
-  }, [liveRecords, selectedClassCode]);
+    const lower = selectedClassCode.toLowerCase();
+    return liveRecords.filter((r) => {
+      const matchesClass =
+        r.classCode?.toLowerCase() === lower ||
+        r.roomTitle.toLowerCase().includes(lower);
+      if (!matchesClass) return false;
+      const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
+      if (selectedDate && recDate !== selectedDate) return false;
+      if (selectedPeriod !== "all" && r.period !== Number(selectedPeriod)) {
+        return false;
+      }
+      return true;
+    });
+  }, [liveRecords, selectedClassCode, selectedDate, selectedPeriod]);
 
   const filteredLiveRecords = useMemo(() => {
     return classLiveRecords.filter((r) => {
@@ -189,11 +231,7 @@ export function AttendancePanel({
   const formatTimeFa = (iso: string | null) => {
     if (!iso) return "—";
     try {
-      return new Intl.DateTimeFormat("fa-IR", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }).format(new Date(iso));
+      return getTehranTimeString(iso);
     } catch {
       return iso;
     }
@@ -293,7 +331,7 @@ export function AttendancePanel({
           </div>
 
           <button
-            onClick={loadLiveRecords}
+            onClick={() => void loadLiveRecords(false)}
             className="px-4 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw
@@ -473,11 +511,34 @@ export function AttendancePanel({
 
             <div className="flex items-center gap-2 flex-wrap">
               <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-mono text-xs"
+                title="تاریخ (به وقت تهران)"
+              />
+              <select
+                value={selectedPeriod}
+                onChange={(e) =>
+                  setSelectedPeriod(
+                    e.target.value as "all" | "1" | "2" | "3" | "4"
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
+              >
+                <option value="all">همه زنگ‌ها</option>
+                {CLASS_PERIODS.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.label} ({p.range})
+                  </option>
+                ))}
+              </select>
+              <input
                 type="text"
                 value={searchName}
                 onChange={(e) => setSearchName(e.target.value)}
                 placeholder="جستجوی نام..."
-                className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] w-40"
+                className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] w-36"
               />
               <label className="inline-flex items-center gap-1.5 text-[#6B7280] bg-[#F8F9FB] border border-[#E8EAEF] px-2.5 py-1.5 rounded-xl">
                 <span>حداقل (دقیقه):</span>
@@ -493,7 +554,7 @@ export function AttendancePanel({
                 />
               </label>
               <button
-                onClick={loadLiveRecords}
+                onClick={() => void loadLiveRecords(false)}
                 className="p-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] cursor-pointer"
                 title="بروزرسانی"
               >
@@ -510,6 +571,12 @@ export function AttendancePanel({
               </button>
             </div>
           </div>
+
+          {syncWarning && (
+            <div className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 text-xs font-semibold">
+              {syncWarning}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="card-clean p-4 flex items-center justify-between">
@@ -570,23 +637,72 @@ export function AttendancePanel({
                   <tbody className="divide-y divide-[#E8EAEF]">
                     {filteredLiveRecords.map((rec) => (
                       <tr key={rec.id} className="hover:bg-[#F8F9FB]">
-                        <td className="py-3.5 px-4 font-bold">
-                          {rec.participantName}
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold">{rec.participantName}</div>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            <span className="px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px] font-semibold">
+                              {rec.roleLabel ||
+                                (rec.role === "student" ? "دانش‌آموز" : "دبیر")}
+                            </span>
+                            {rec.period && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 text-[10px] font-semibold">
+                                {
+                                  CLASS_PERIODS.find((p) => p.id === rec.period)
+                                    ?.label
+                                }
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 font-mono tabular-nums">
-                          {formatTimeFa(rec.enteredAt)}
+                          <div>{formatTimeFa(rec.enteredAt)}</div>
+                          {rec.verifications && rec.verifications.length > 0 && (
+                            <div
+                              className={`text-[10px] font-sans font-bold mt-0.5 ${
+                                rec.verifications.some(
+                                  (v) => v.status === "missed"
+                                )
+                                  ? "text-rose-600"
+                                  : "text-emerald-600"
+                              }`}
+                            >
+                              تأیید حضور:{" "}
+                              {
+                                rec.verifications.filter(
+                                  (v) => v.status === "confirmed"
+                                ).length
+                              }{" "}
+                              از {rec.verifications.length}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 font-mono tabular-nums">
-                          {rec.exitedAt
-                            ? formatTimeFa(rec.exitedAt)
-                            : rec.status === "offline"
-                            ? "قطع ارتباط"
-                            : "در کلاس"}
+                          <div>
+                            {rec.exitedAt
+                              ? formatTimeFa(rec.exitedAt)
+                              : rec.status === "offline"
+                              ? "قطع ارتباط"
+                              : "در کلاس"}
+                          </div>
+                          {rec.connectionEvents &&
+                            rec.connectionEvents.length > 0 && (
+                              <div className="text-[10px] font-sans text-[#6B7280] mt-0.5">
+                                {rec.connectionEvents.length} رویداد قطع/وصل (آخرین:{" "}
+                                {
+                                  rec.connectionEvents[
+                                    rec.connectionEvents.length - 1
+                                  ]?.tehranTime
+                                }
+                                )
+                              </div>
+                            )}
                         </td>
                         <td className="py-3.5 px-4 font-semibold text-[#0F766E] tabular-nums">
                           {formatDurationFa(rec.durationSeconds, rec.status)}
                           {(() => {
-                            const pb = getPingBadgeStyle(rec.pingMs);
+                            const pb = getPingBadgeStyle(
+                              rec.rttMs ?? rec.pingMs
+                            );
                             return pb ? (
                               <span
                                 className={`mr-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${pb.className}`}
@@ -600,12 +716,33 @@ export function AttendancePanel({
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2 flex-wrap">
+                            {rec.status !== "completed" &&
+                              (() => {
+                                const conn = getConnectionBadge(
+                                  rec.lastSeenAt,
+                                  {
+                                    pingMs: rec.rttMs ?? rec.pingMs,
+                                    online: rec.online,
+                                    status: rec.status,
+                                  }
+                                );
+                                return (
+                                  <span
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1.5 ${conn.badgeClass}`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${conn.dotClass}`}
+                                    />
+                                    {conn.label}
+                                  </span>
+                                );
+                              })()}
                             <span
                               className={`px-2.5 py-1 rounded-full font-semibold ${
                                 rec.status === "in_class"
                                   ? "bg-emerald-500/10 text-emerald-600"
                                   : rec.status === "offline"
-                                  ? "bg-amber-500/10 text-amber-600"
+                                  ? "bg-rose-500/10 text-rose-600"
                                   : rec.durationSeconds <
                                     minDurationMinutes * 60
                                   ? "bg-rose-500/10 text-rose-600"
@@ -613,9 +750,9 @@ export function AttendancePanel({
                               }`}
                             >
                               {rec.status === "in_class"
-                                ? "آنلاین"
+                                ? "حاضر"
                                 : rec.status === "offline"
-                                ? "آفلاین"
+                                ? "قطع اتصال"
                                 : rec.durationSeconds <
                                   minDurationMinutes * 60
                                 ? "حضور ناقص"

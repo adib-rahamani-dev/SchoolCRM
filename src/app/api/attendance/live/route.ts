@@ -1,44 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import fs from "fs/promises";
-import path from "path";
+import { readSchoolDb } from "@/lib/db";
 import { getSessionFromRequest } from "@/lib/rosterServer";
+import {
+  normalizeAndEnrichLiveRecords,
+  readLiveAttendanceRecords,
+  resolveParticipantIdentity,
+  writeLiveAttendanceRecords,
+  type LiveAttendanceRecord,
+} from "@/lib/liveAttendanceServer";
+import {
+  detectTehranPeriod,
+  getTehranDateKey,
+  getTehranTimeString,
+} from "@/lib/tehranTime";
 
-export interface LiveAttendanceRecord {
-  id: string;
-  roomId: string;
-  roomTitle: string;
-  participantId: string;
-  participantName: string;
-  role: string;
-  enteredAt: string;
-  lastSeenAt: string;
-  exitedAt: string | null;
-  durationSeconds: number;
-  status: "in_class" | "completed" | "offline";
-  pingMs?: number;
-}
-
-const DATA_DIR = process.env.VERCEL
-  ? "/tmp/schoolcrm-data"
-  : path.join(process.cwd(), ".data");
-const DATA_FILE = path.join(DATA_DIR, "live-attendance.json");
-const OFFLINE_THRESHOLD_MS = 45_000;
-
-async function readRecords(): Promise<LiveAttendanceRecord[]> {
-  try {
-    const raw = await fs.readFile(DATA_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-async function writeRecords(records: LiveAttendanceRecord[]): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(DATA_FILE, JSON.stringify(records, null, 2), "utf8");
-}
+export type { LiveAttendanceRecord };
 
 const liveEventSchema = z.object({
   action: z.enum(["enter", "heartbeat", "exit"]),
@@ -49,31 +26,55 @@ const liveEventSchema = z.object({
   participantName: z.string().min(1).max(100),
   role: z.string().min(1).max(30).default("student"),
   pingMs: z.number().int().min(0).max(30000).optional(),
+  rttMs: z.number().int().min(0).max(30000).optional(),
+  online: z.boolean().optional(),
+  tabVisible: z.boolean().optional(),
+  hamyarStatus: z.string().max(40).optional(),
 });
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const roomId = searchParams.get("roomId");
-  const records = await readRecords();
-  const now = Date.now();
+  const dateFilter = searchParams.get("date"); // YYYY-MM-DD Tehran
+  const periodFilter = searchParams.get("period"); // 1..4
+  const classCodeFilter = searchParams.get("classCode");
 
-  const enriched = records.map((rec) => {
-    if (rec.status === "in_class") {
-      const lastSeenMs = new Date(rec.lastSeenAt || rec.enteredAt).getTime();
-      if (now - lastSeenMs > OFFLINE_THRESHOLD_MS) {
-        return { ...rec, status: "offline" as const };
-      }
-    }
-    return rec;
-  });
+  const [db, rawRecords] = await Promise.all([
+    readSchoolDb(),
+    readLiveAttendanceRecords(),
+  ]);
 
-  const filtered = roomId
-    ? enriched.filter((r) => r.roomId === roomId)
-    : enriched;
+  const { enriched, mutated } = normalizeAndEnrichLiveRecords(rawRecords, db);
+  if (mutated) {
+    await writeLiveAttendanceRecords(enriched).catch(() => {});
+  }
+
+  let filtered = enriched;
+  if (roomId) {
+    filtered = filtered.filter((r) => r.roomId === roomId);
+  }
+  if (dateFilter) {
+    filtered = filtered.filter((r) => r.tehranDate === dateFilter);
+  }
+  if (periodFilter && ["1", "2", "3", "4"].includes(periodFilter)) {
+    const pNum = Number(periodFilter);
+    filtered = filtered.filter((r) => r.period === pNum);
+  }
+  if (classCodeFilter) {
+    const lower = classCodeFilter.toLowerCase();
+    filtered = filtered.filter(
+      (r) =>
+        r.classCode?.toLowerCase() === lower ||
+        r.roomTitle.toLowerCase().includes(lower)
+    );
+  }
 
   return NextResponse.json({
     ok: true,
-    records: filtered.slice(0, 150),
+    records: filtered.slice(0, 200),
+    serverNow: Date.now(),
+    tehranDate: getTehranDateKey(),
+    activePeriod: detectTehranPeriod()?.id ?? null,
   });
 }
 
@@ -93,27 +94,89 @@ export async function POST(request: Request) {
       );
     }
 
-    const records = await readRecords();
+    const [db, records] = await Promise.all([
+      readSchoolDb(),
+      readLiveAttendanceRecords(),
+    ]);
+
     const nowIso = new Date().toISOString();
+    const tehranDate = getTehranDateKey(nowIso);
+    const activePeriod = detectTehranPeriod(nowIso)?.id ?? null;
+    const identity = resolveParticipantIdentity(
+      db,
+      parsed.data.participantId,
+      parsed.data.participantName,
+      parsed.data.role,
+      parsed.data.roomTitle
+    );
 
     if (parsed.data.action === "enter") {
+      // Deduplicate: reuse existing active/offline record for same room & participant today
+      const existingIdx = records.findIndex(
+        (r) =>
+          r.roomId === parsed.data.roomId &&
+          r.participantId === parsed.data.participantId &&
+          r.status !== "completed" &&
+          (r.tehranDate || getTehranDateKey(r.enteredAt)) === tehranDate
+      );
+
+      if (existingIdx !== -1) {
+        const prev = records[existingIdx];
+        const prevEvents = prev.connectionEvents ? [...prev.connectionEvents] : [];
+        if (prev.status === "offline") {
+          prevEvents.push({
+            type: "reconnected",
+            at: nowIso,
+            tehranTime: getTehranTimeString(nowIso),
+            reason: "ورود مجدد به کلاس",
+          });
+        }
+        records[existingIdx] = {
+          ...prev,
+          participantName: identity.name,
+          role: identity.role,
+          roleLabel: identity.roleLabel,
+          classCode: identity.classCode || prev.classCode,
+          lastSeenAt: nowIso,
+          status: "in_class",
+          pingMs: parsed.data.pingMs ?? prev.pingMs,
+          rttMs: parsed.data.rttMs ?? prev.rttMs,
+          online: parsed.data.online ?? true,
+          tabVisible: parsed.data.tabVisible ?? true,
+          hamyarStatus: parsed.data.hamyarStatus ?? prev.hamyarStatus,
+          connectionEvents: prevEvents.slice(-30),
+        };
+        await writeLiveAttendanceRecords(records);
+        return NextResponse.json({ ok: true, record: records[existingIdx] });
+      }
+
       const newRecord: LiveAttendanceRecord = {
         id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         roomId: parsed.data.roomId,
         roomTitle: parsed.data.roomTitle,
+        classCode: identity.classCode,
         participantId: parsed.data.participantId,
-        participantName: parsed.data.participantName,
-        role: parsed.data.role,
+        participantName: identity.name,
+        role: identity.role,
+        roleLabel: identity.roleLabel,
         enteredAt: nowIso,
         lastSeenAt: nowIso,
         exitedAt: null,
         durationSeconds: 0,
         status: "in_class",
         pingMs: parsed.data.pingMs,
+        rttMs: parsed.data.rttMs,
+        online: parsed.data.online ?? true,
+        tabVisible: parsed.data.tabVisible ?? true,
+        hamyarStatus: parsed.data.hamyarStatus ?? "open",
+        tehranDate,
+        period: activePeriod,
+        connectionEvents: [],
+        verifications: [],
       };
 
       const updated = [newRecord, ...records].slice(0, 500);
-      await writeRecords(updated);
+      await writeLiveAttendanceRecords(updated);
       return NextResponse.json({ ok: true, record: newRecord });
     }
 
@@ -137,27 +200,61 @@ export async function POST(request: Request) {
     );
 
     if (parsed.data.action === "heartbeat") {
+      const prevEvents = target.connectionEvents
+        ? [...target.connectionEvents]
+        : [];
+      const isOnline = parsed.data.online !== false;
+      const nextStatus: "in_class" | "offline" = isOnline
+        ? "in_class"
+        : "offline";
+
+      if (target.status === "offline" && nextStatus === "in_class") {
+        prevEvents.push({
+          type: "reconnected",
+          at: nowIso,
+          tehranTime: getTehranTimeString(nowIso),
+          reason: "اتصال مجدد برقرار شد",
+        });
+      } else if (target.status === "in_class" && nextStatus === "offline") {
+        prevEvents.push({
+          type: "disconnected",
+          at: nowIso,
+          tehranTime: getTehranTimeString(nowIso),
+          reason: "قطع اینترنت مرورگر",
+        });
+      }
+
       records[idx] = {
         ...target,
+        participantName: identity.name,
+        role: identity.role,
+        roleLabel: identity.roleLabel,
+        classCode: identity.classCode || target.classCode,
         lastSeenAt: nowIso,
         durationSeconds,
-        status: "in_class",
+        status: nextStatus,
         pingMs: parsed.data.pingMs ?? target.pingMs,
+        rttMs: parsed.data.rttMs ?? target.rttMs,
+        online: isOnline,
+        tabVisible: parsed.data.tabVisible ?? target.tabVisible,
+        hamyarStatus: parsed.data.hamyarStatus ?? target.hamyarStatus,
+        connectionEvents: prevEvents.slice(-30),
       };
-      await writeRecords(records);
+      await writeLiveAttendanceRecords(records);
       return NextResponse.json({ ok: true, record: records[idx] });
     }
 
     // action === "exit"
     records[idx] = {
       ...target,
+      participantName: identity.name,
       lastSeenAt: nowIso,
       exitedAt: nowIso,
       durationSeconds,
       status: "completed",
     };
 
-    await writeRecords(records);
+    await writeLiveAttendanceRecords(records);
     return NextResponse.json({ ok: true, record: records[idx] });
   } catch {
     return NextResponse.json(

@@ -55,6 +55,7 @@ interface OnlineClassPanelProps {
   externalUserId?: string;
   canCreateClass?: boolean;
   canAccessClassroom?: boolean;
+  checkIntervalMinutes?: number;
   onRoomsUpdated?: (rooms: HamyarRoom[]) => void;
 }
 
@@ -80,6 +81,7 @@ export function OnlineClassPanel({
   externalUserId = "admin-1",
   canCreateClass = true,
   canAccessClassroom = true,
+  checkIntervalMinutes = 10,
   onRoomsUpdated,
 }: OnlineClassPanelProps) {
   const [subTab, setSubTab] = useState<"rooms" | "members">("rooms");
@@ -90,6 +92,7 @@ export function OnlineClassPanel({
     "loading"
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState("");
@@ -146,75 +149,73 @@ export function OnlineClassPanel({
     [onRoomsUpdated]
   );
 
-  const refreshData = useCallback(async () => {
-    setStatus("loading");
-    setErrorMsg(null);
+  const refreshData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setStatus((prev) => (prev === "connected" ? "connected" : "loading"));
+      setErrorMsg(null);
+    }
     try {
       const [roomsRes, membersRes] = await Promise.all([
-        fetch("/api/hamyar/rooms"),
-        isStudentMode ? Promise.resolve(null) : fetch("/api/hamyar/members"),
+        fetch("/api/hamyar/rooms", { cache: "no-store" }),
+        isStudentMode
+          ? Promise.resolve(null)
+          : fetch("/api/hamyar/members", { cache: "no-store" }),
       ]);
 
       const roomsData = await roomsRes.json();
       if (!roomsRes.ok || !roomsData.ok) {
-        setStatus("error");
-        setErrorMsg(roomsData.error || "خطا در اتصال به سرویس همیار");
+        setSyncWarning("همگام‌سازی با تاخیر مواجه شد — نمایش آخرین وضعیت معتبر");
+        setStatus((prev) => (prev === "connected" ? "connected" : "error"));
+        if (!silent) {
+          setErrorMsg(roomsData.error || "خطا در اتصال به سرویس همیار");
+        }
         return;
       }
 
-      syncRooms(roomsData.items || []);
+      if (Array.isArray(roomsData.items)) {
+        syncRooms(roomsData.items);
+      }
       if (roomsData.usage) setUsage(roomsData.usage);
 
       if (membersRes) {
         const membersData = await membersRes.json();
-        if (membersRes.ok && membersData.ok) {
-          setMembers(membersData.items || []);
+        if (membersRes.ok && membersData.ok && Array.isArray(membersData.items)) {
+          setMembers(membersData.items);
         }
       }
 
+      setSyncWarning(null);
+      setErrorMsg(null);
       setStatus("connected");
     } catch {
-      setStatus("error");
-      setErrorMsg("خطا در ارتباط با سرور همیار.");
+      setSyncWarning("همگام‌سازی با تاخیر مواجه شد — نمایش آخرین وضعیت معتبر");
+      setStatus((prev) => (prev === "connected" ? "connected" : "error"));
+      if (!silent) {
+        setErrorMsg("خطا در ارتباط با سرور همیار.");
+      }
     }
   }, [isStudentMode, syncRooms]);
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      fetch("/api/hamyar/rooms").then((r) =>
-        r.json().then((d) => ({ ok: r.ok, d }))
-      ),
-      isStudentMode
-        ? Promise.resolve(null)
-        : fetch("/api/hamyar/members").then((r) =>
-            r.json().then((d) => ({ ok: r.ok, d }))
-          ),
-    ])
-      .then(([roomsResult, membersResult]) => {
-        if (!active) return;
-        if (!roomsResult.ok || !roomsResult.d.ok) {
-          setStatus("error");
-          setErrorMsg(roomsResult.d.error || "خطا در اتصال به سرویس همیار");
-          return;
-        }
-        syncRooms(roomsResult.d.items || []);
-        if (roomsResult.d.usage) setUsage(roomsResult.d.usage);
-        if (membersResult && membersResult.ok && membersResult.d.ok) {
-          setMembers(membersResult.d.items || []);
-        }
-        setStatus("connected");
-      })
-      .catch(() => {
-        if (!active) return;
-        setStatus("error");
-        setErrorMsg("خطا در ارتباط با سرور همیار.");
-      });
-
+    const run = async (silent: boolean) => {
+      if (!active) return;
+      await refreshData(silent);
+    };
+    void run(false);
+    if (embedUrl || livekitSession) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = setInterval(() => {
+      void run(true);
+    }, 7000);
     return () => {
       active = false;
+      clearInterval(timer);
     };
-  }, [isStudentMode, syncRooms]);
+  }, [refreshData, embedUrl, livekitSession]);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -459,6 +460,7 @@ export function OnlineClassPanel({
         participantId={externalUserId}
         participantName={participantName}
         isStudentMode={isStudentMode}
+        checkIntervalMinutes={checkIntervalMinutes}
         onExit={() => {
           setLivekitSession(null);
           setActiveRoomId(null);
@@ -479,6 +481,7 @@ export function OnlineClassPanel({
         participantId={externalUserId}
         participantName={participantName}
         isStudentMode={isStudentMode}
+        checkIntervalMinutes={checkIntervalMinutes}
         onExit={() => {
           setEmbedUrl(null);
           setActiveRoomId(null);
@@ -531,6 +534,11 @@ export function OnlineClassPanel({
                     ? "در حال همگام‌سازی..."
                     : "خطا در اتصال"}
                 </span>
+                {syncWarning && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-600">
+                    {syncWarning}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-[#6B7280] mt-1">
                 {status === "error"
@@ -567,7 +575,7 @@ export function OnlineClassPanel({
             )}
 
             <button
-              onClick={refreshData}
+              onClick={() => void refreshData(false)}
               className="p-2.5 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] hover:bg-[#EFF1F5] text-[#6B7280] cursor-pointer"
               title="بروزرسانی"
             >

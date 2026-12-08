@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
 import os from "os";
-import fs from "fs/promises";
-import path from "path";
 import { readSchoolDb } from "@/lib/db";
 import {
   getSessionFromRequest,
@@ -9,7 +7,12 @@ import {
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
-import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
+import {
+  normalizeAndEnrichLiveRecords,
+  readLiveAttendanceRecords,
+  writeLiveAttendanceRecords,
+} from "@/lib/liveAttendanceServer";
+import { detectTehranPeriod, getTehranDateKey } from "@/lib/tehranTime";
 
 let prevCpuSnapshot: { idle: number; total: number } | null = null;
 
@@ -70,30 +73,16 @@ export async function GET(request: Request) {
   const uptimeSeconds = Math.round(process.uptime());
   const uptimeMinutes = Math.round(uptimeSeconds / 60);
 
-  const dataDir = process.env.VERCEL
-    ? "/tmp/schoolcrm-data"
-    : path.join(process.cwd(), ".data");
-
   const [db, rawRecords] = await Promise.all([
     readSchoolDb(),
-    fs
-      .readFile(path.join(dataDir, "live-attendance.json"), "utf8")
-      .then((raw) => JSON.parse(raw) as LiveAttendanceRecord[])
-      .catch(() => [] as LiveAttendanceRecord[]),
+    readLiveAttendanceRecords(),
   ]);
 
-  const records = Array.isArray(rawRecords) ? rawRecords : [];
-  const now = Date.now();
-
-  const normalizedRecords = records.map((r) => {
-    if (r.status === "in_class") {
-      const lastMs = new Date(r.lastSeenAt || r.enteredAt).getTime();
-      if (now - lastMs > 45_000) {
-        return { ...r, status: "offline" as const };
-      }
-    }
-    return r;
-  });
+  const { enriched: normalizedRecords, mutated } =
+    normalizeAndEnrichLiveRecords(rawRecords, db);
+  if (mutated) {
+    await writeLiveAttendanceRecords(normalizedRecords).catch(() => {});
+  }
 
   const activeRecords = normalizedRecords.filter((r) => r.status === "in_class");
   const offlineRecords = normalizedRecords.filter((r) => r.status === "offline");
@@ -154,6 +143,9 @@ export async function GET(request: Request) {
   return NextResponse.json({
     ok: true,
     sampledAt: new Date().toISOString(),
+    serverNow: Date.now(),
+    tehranDate: getTehranDateKey(),
+    activePeriod: detectTehranPeriod()?.id ?? null,
     system: {
       cpuCount,
       cpuModel,
