@@ -132,6 +132,12 @@ export function SchoolCrmApp() {
   // Global Update / Sync Loading & Toast State
   const [syncing, setSyncing] = useState(false);
   const [togglingGhost, setTogglingGhost] = useState(false);
+  const [showGhostModal, setShowGhostModal] = useState(false);
+  const [ghostSearch, setGhostSearch] = useState("");
+  const [ghostTargetId, setGhostTargetId] = useState("");
+  const [ghostTargetType, setGhostTargetType] = useState<"staff" | "student">(
+    "staff"
+  );
 
   // Instant Broadcast Modal & Live Notification Popups
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
@@ -651,9 +657,18 @@ export function SchoolCrmApp() {
     }
   };
 
-  const handleToggleGhostMode = async () => {
-    if (!currentUser || currentUser.role !== "admin" || togglingGhost) return;
-    const nextEnabled = !currentUser.ghostMode;
+  const handleToggleGhostMode = async (opts?: {
+    enabled: boolean;
+    targetUserId?: string;
+    targetType?: "staff" | "student";
+  }) => {
+    if (!currentUser || togglingGhost) return;
+    const canToggle =
+      currentUser.role === "admin" ||
+      Boolean(currentUser.realAdminId && currentUser.ghostMode);
+    if (!canToggle) return;
+
+    const nextEnabled = opts ? opts.enabled : !currentUser.ghostMode;
     setTogglingGhost(true);
     notifyUpdate(
       "updating",
@@ -663,16 +678,37 @@ export function SchoolCrmApp() {
       const res = await fetch("/api/auth/ghost", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: nextEnabled }),
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          targetUserId: opts?.targetUserId,
+          targetType: opts?.targetType,
+        }),
       });
       const data = await res.json();
       if (res.ok && data.ok && data.session) {
-        setCurrentUser(data.session as SessionPayload);
+        const nextUser = data.session as SessionPayload;
+        setCurrentUser(nextUser);
+        setActiveTab("overview");
+        setShowGhostModal(false);
+        fetch("/api/crm/roster", { cache: "no-store" })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok) applyRosterPayload(d);
+          })
+          .catch(() => {});
+        fetch("/api/hamyar/rooms", { cache: "no-store" })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok) setHamyarRooms(d.items || []);
+          })
+          .catch(() => {});
         notifyUpdate(
           "success",
           nextEnabled
-            ? "حالت روح فعال شد — نام و ردپای شما ثبت و نمایش داده نمی‌شود."
-            : "حالت روح غیرفعال شد."
+            ? nextUser.realAdminId && nextUser.userId !== nextUser.realAdminId
+              ? `حالت روح فعال شد — در حال مشاهده پنل «${nextUser.name}»`
+              : "حالت روح (ناظر مخفی) فعال شد."
+            : "از حالت روح خارج شدید و به پنل مدیر کل بازگشتید."
         );
       } else {
         notifyUpdate("error", data.error || "خطا در تغییر حالت روح.");
@@ -864,6 +900,11 @@ export function SchoolCrmApp() {
     "create_class",
     rolePermissions
   );
+  const canDeleteClassPerm = hasGranularPermission(
+    currentUser.role,
+    "delete_class",
+    rolePermissions
+  );
   const canAccessClassroomPerm = hasGranularPermission(
     currentUser.role,
     "access_classroom",
@@ -985,6 +1026,28 @@ export function SchoolCrmApp() {
         }`}
       >
         <MaintenanceBanner maintenanceMode={maintenanceMode} />
+        {currentUser.ghostMode && (
+          <div className="w-full bg-[#111827] text-white px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 z-40 no-print border-b border-white/10">
+            <div className="flex items-center gap-2">
+              <Ghost className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="font-bold">
+                {currentUser.realAdminId &&
+                currentUser.userId !== currentUser.realAdminId
+                  ? `حالت روح فعال است — در حال مشاهده پنل «${currentUser.name}» (${ROLE_LABELS[currentUser.role]})`
+                  : "حالت روح (ناظر مخفی) فعال است — ورود به کلاس‌ها بدون ثبت حضور انجام می‌شود."}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={togglingGhost}
+              onClick={() => void handleToggleGhostMode({ enabled: false })}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-extrabold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+            >
+              {togglingGhost && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              خروج از حالت روح (بازگشت به مدیر کل)
+            </button>
+          </div>
+        )}
         {/* Clean Top Header */}
         <header className="h-20 px-5 sm:px-8 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3">
@@ -1014,9 +1077,20 @@ export function SchoolCrmApp() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            {currentUser.role === "admin" && !currentUser.isSupervisor && (
+            {(currentUser.role === "admin" ||
+              Boolean(currentUser.realAdminId && currentUser.ghostMode)) &&
+              !currentUser.isSupervisor && (
               <button
-                onClick={handleToggleGhostMode}
+                onClick={() => {
+                  if (isGhostActive) {
+                    void handleToggleGhostMode({ enabled: false });
+                  } else {
+                    setGhostSearch("");
+                    setGhostTargetId("");
+                    setGhostTargetType("staff");
+                    setShowGhostModal(true);
+                  }
+                }}
                 disabled={togglingGhost}
                 className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
                   isGhostActive
@@ -1218,6 +1292,7 @@ export function SchoolCrmApp() {
               exams={ONLINE_EXAMS}
               scheduleSlots={scheduleSlots}
               canAccessClassroom={canAccessClassroomPerm}
+              isGhostMode={isGhostActive}
               checkIntervalMinutes={
                 schoolSettings.attendanceCheckIntervalMinutes ?? 10
               }
@@ -1252,7 +1327,10 @@ export function SchoolCrmApp() {
                     isGhostActive ? "ghost-admin" : currentUser.userId
                   }
                   canCreateClass={canCreateClassPerm}
+                  canDeleteClass={canDeleteClassPerm}
                   canAccessClassroom={canAccessClassroomPerm}
+                  isGhostMode={isGhostActive}
+                  classesList={classesList}
                   checkIntervalMinutes={
                     schoolSettings.attendanceCheckIntervalMinutes ?? 10
                   }
@@ -2110,6 +2188,134 @@ export function SchoolCrmApp() {
                 ? "در حال ثبت..."
                 : "متوجه شدم و بستن نامه"}
             </button>
+          </div>
+        </div>
+      )}
+      {/* Ghost Mode Selection Modal (Admin Only) */}
+      {showGhostModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="card-clean w-full max-w-md p-6 space-y-5 text-xs">
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <div className="flex items-center gap-2">
+                <Ghost className="w-5 h-5 text-[#0F766E]" />
+                <h3 className="text-sm font-extrabold">
+                  حالت روح — نظارت مخفی و شبیه‌سازی پنل
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGhostModal(false)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2.5">
+              <div className="font-bold text-[#111827]">
+                ۱. ورود مخفی به کلاس آنلاین (بدون تغییر پنل)
+              </div>
+              <p className="text-[#6B7280] leading-relaxed">
+                با فعال‌سازی این گزینه، می‌توانید به صورت ناظر مخفی وارد کلاس‌ها شوید بدون اینکه نام شما در لیست حضور و غیاب یا تعداد حاضرین ثبت شود.
+              </p>
+              <button
+                type="button"
+                disabled={togglingGhost}
+                onClick={() => void handleToggleGhostMode({ enabled: true })}
+                className="w-full py-2.5 rounded-xl bg-[#111827] hover:bg-black text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                فعال‌سازی ناظر مخفی
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-3">
+              <div className="font-bold text-[#111827]">
+                ۲. ورود به پنل دبیر یا دانش‌آموز (شبیه‌سازی کامل)
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGhostTargetType("staff");
+                    setGhostTargetId("");
+                  }}
+                  className={`flex-1 py-2 rounded-xl border font-bold cursor-pointer ${
+                    ghostTargetType === "staff"
+                      ? "bg-[#0F766E]/10 border-[#0F766E] text-[#0F766E]"
+                      : "bg-white border-[#E8EAEF] text-[#6B7280]"
+                  }`}
+                >
+                  دبیران و کادر
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGhostTargetType("student");
+                    setGhostTargetId("");
+                  }}
+                  className={`flex-1 py-2 rounded-xl border font-bold cursor-pointer ${
+                    ghostTargetType === "student"
+                      ? "bg-[#0F766E]/10 border-[#0F766E] text-[#0F766E]"
+                      : "bg-white border-[#E8EAEF] text-[#6B7280]"
+                  }`}
+                >
+                  دانش‌آموزان
+                </button>
+              </div>
+              <input
+                type="text"
+                value={ghostSearch}
+                onChange={(e) => setGhostSearch(e.target.value)}
+                placeholder="جستجوی نام..."
+                className="w-full px-3 py-2 rounded-xl border border-[#E8EAEF] bg-white"
+              />
+              <select
+                value={ghostTargetId}
+                onChange={(e) => setGhostTargetId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] bg-white font-semibold"
+              >
+                <option value="">انتخاب کاربر هدف...</option>
+                {ghostTargetType === "staff"
+                  ? staff
+                      .filter(
+                        (m) =>
+                          m.id !== currentUser.userId &&
+                          (!ghostSearch.trim() ||
+                            m.name.includes(ghostSearch.trim()))
+                      )
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.roleTitle})
+                        </option>
+                      ))
+                  : students
+                      .filter(
+                        (s) =>
+                          !ghostSearch.trim() ||
+                          s.name.includes(ghostSearch.trim())
+                      )
+                      .slice(0, 80)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} (کلاس {s.classCode})
+                        </option>
+                      ))}
+              </select>
+              <button
+                type="button"
+                disabled={!ghostTargetId || togglingGhost}
+                onClick={() =>
+                  void handleToggleGhostMode({
+                    enabled: true,
+                    targetUserId: ghostTargetId,
+                    targetType: ghostTargetType,
+                  })
+                }
+                className="w-full py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                ورود به پنل کاربر انتخاب‌شده
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -21,9 +21,13 @@ import {
   X,
   ExternalLink,
   Loader2,
+  Trash2,
+  Ghost,
 } from "lucide-react";
 import { CustomClassroomFrame } from "@/components/CustomClassroomFrame";
 import { LiveKitClassroom } from "@/components/LiveKitClassroom";
+import type { UserRole } from "@/lib/security";
+import type { SchoolClass } from "@/types/crm";
 
 export interface HamyarRoom {
   id: string;
@@ -33,6 +37,9 @@ export interface HamyarRoom {
   boardVisible?: boolean;
   durationMinutes?: number;
   startsAt?: string | null;
+  roomType?: "class" | "staff_meeting" | "custom";
+  allowedRoles?: UserRole[];
+  classCode?: string;
 }
 
 interface HamyarMember {
@@ -54,7 +61,10 @@ interface OnlineClassPanelProps {
   participantName?: string;
   externalUserId?: string;
   canCreateClass?: boolean;
+  canDeleteClass?: boolean;
   canAccessClassroom?: boolean;
+  isGhostMode?: boolean;
+  classesList?: SchoolClass[];
   checkIntervalMinutes?: number;
   onRoomsUpdated?: (rooms: HamyarRoom[]) => void;
 }
@@ -80,7 +90,10 @@ export function OnlineClassPanel({
   participantName = "مدیر مجموعه",
   externalUserId = "admin-1",
   canCreateClass = true,
+  canDeleteClass = false,
   canAccessClassroom = true,
+  isGhostMode = false,
+  classesList = [],
   checkIntervalMinutes = 10,
   onRoomsUpdated,
 }: OnlineClassPanelProps) {
@@ -102,13 +115,26 @@ export function OnlineClassPanel({
 
   // Create Room Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [roomType, setRoomType] = useState<
+    "class" | "staff_meeting" | "custom"
+  >("class");
   const [selectedClassCode, setSelectedClassCode] = useState("101A");
+  const [allowedRoles, setAllowedRoles] = useState<UserRole[]>([
+    "admin",
+    "deputy",
+    "teacher",
+    "student",
+  ]);
   const [newTitle, setNewTitle] = useState("");
   const [startsAtInput, setStartsAtInput] = useState("");
   const [newDuration, setNewDuration] = useState(90);
   const [orgAccess, setOrgAccess] = useState(true);
   const [openParticipation, setOpenParticipation] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(
+    null
+  );
+  const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
 
   // Provision Member Form
   const [memberName, setMemberName] = useState("");
@@ -217,14 +243,42 @@ export function OnlineClassPanel({
     };
   }, [refreshData, embedUrl, livekitSession]);
 
+  const availableClassCodes = useMemo(() => {
+    const dynamic = classesList.map((c) => c.code);
+    return Array.from(new Set([...dynamic, ...CLASS_CODES]));
+  }, [classesList]);
+
+  const handleRoomTypeChange = (
+    nextType: "class" | "staff_meeting" | "custom"
+  ) => {
+    setRoomType(nextType);
+    if (nextType === "staff_meeting") {
+      setNewTitle((prev) => prev.trim() || "جلسات کادر");
+      setAllowedRoles(["admin", "deputy", "teacher"]);
+    } else if (nextType === "class") {
+      setAllowedRoles(["admin", "deputy", "teacher", "student"]);
+    } else {
+      setAllowedRoles(["admin", "deputy", "teacher"]);
+    }
+  };
+
+  const toggleAllowedRole = (r: UserRole) => {
+    setAllowedRoles((prev) =>
+      prev.includes(r) ? (prev.length > 1 ? prev.filter((x) => x !== r) : prev) : [...prev, r]
+    );
+  };
+
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     const rawTitle = newTitle.replace(/[<>]/g, "").trim();
-    const title = rawTitle
-      ? rawTitle.toLowerCase().includes(selectedClassCode.toLowerCase())
+    const title =
+      roomType === "class"
         ? rawTitle
-        : `${selectedClassCode} - ${rawTitle}`
-      : selectedClassCode;
+          ? rawTitle.toLowerCase().includes(selectedClassCode.toLowerCase())
+            ? rawTitle
+            : `${selectedClassCode} - ${rawTitle}`
+          : selectedClassCode
+        : rawTitle || (roomType === "staff_meeting" ? "جلسات کادر" : "اتاق ویژه");
     setCreating(true);
     setErrorMsg(null);
     try {
@@ -240,6 +294,9 @@ export function OnlineClassPanel({
           durationMinutes: newDuration,
           organizationAccess: orgAccess,
           openParticipation,
+          roomType,
+          allowedRoles,
+          classCode: roomType === "class" ? selectedClassCode : undefined,
         }),
       });
       const data = await res.json();
@@ -247,12 +304,36 @@ export function OnlineClassPanel({
         setNewTitle("");
         setStartsAtInput("");
         setShowCreateModal(false);
-        await refreshData();
+        await refreshData(false);
       } else {
         setErrorMsg(data.error || "خطا در ایجاد کلاس.");
       }
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleDeleteRoom = async (roomId: string) => {
+    if (confirmDeleteRoomId !== roomId) {
+      setConfirmDeleteRoomId(roomId);
+      return;
+    }
+    setDeletingRoomId(roomId);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(
+        `/api/hamyar/rooms?roomId=${encodeURIComponent(roomId)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setConfirmDeleteRoomId(null);
+        syncRooms(rooms.filter((r) => r.id !== roomId));
+      } else {
+        setErrorMsg(data.error || "خطا در حذف اتاق.");
+      }
+    } finally {
+      setDeletingRoomId(null);
     }
   };
 
@@ -460,6 +541,7 @@ export function OnlineClassPanel({
         participantId={externalUserId}
         participantName={participantName}
         isStudentMode={isStudentMode}
+        isGhostMode={isGhostMode}
         checkIntervalMinutes={checkIntervalMinutes}
         onExit={() => {
           setLivekitSession(null);
@@ -481,6 +563,7 @@ export function OnlineClassPanel({
         participantId={externalUserId}
         participantName={participantName}
         isStudentMode={isStudentMode}
+        isGhostMode={isGhostMode}
         checkIntervalMinutes={checkIntervalMinutes}
         onExit={() => {
           setEmbedUrl(null);
@@ -692,60 +775,132 @@ export function OnlineClassPanel({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold mb-1.5">
-                  انتخاب کلاس
+                  نوع اتاق آنلاین
                 </label>
-                <select
-                  value={selectedClassCode}
-                  onChange={(e) => setSelectedClassCode(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
-                >
-                  {CLASS_CODES.map((code) => (
-                    <option key={code} value={code}>
-                      کلاس {code}
-                    </option>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  {(
+                    [
+                      { id: "class", label: "کلاس درسی" },
+                      { id: "staff_meeting", label: "جلسه کادر" },
+                      { id: "custom", label: "اتاق سفارشی" },
+                    ] as const
+                  ).map((rt) => (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      onClick={() => handleRoomTypeChange(rt.id)}
+                      className={`py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                        roomType === rt.id
+                          ? "bg-[#0F766E]/10 border-[#0F766E] text-[#0F766E]"
+                          : "bg-[#F8F9FB] border-[#E8EAEF] text-[#6B7280]"
+                      }`}
+                    >
+                      {rt.label}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">
-                  عنوان درس (اختیاری)
-                </label>
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="مثال: ریاضی ۱"
-                  className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {roomType === "class" && (
+                  <div>
+                    <label className="block text-xs font-semibold mb-1.5">
+                      انتخاب کلاس
+                    </label>
+                    <select
+                      value={selectedClassCode}
+                      onChange={(e) => setSelectedClassCode(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-semibold"
+                    >
+                      {availableClassCodes.map((code) => (
+                        <option key={code} value={code}>
+                          کلاس {code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className={roomType === "class" ? "" : "sm:col-span-2"}>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    {roomType === "class"
+                      ? "عنوان درس (اختیاری)"
+                      : "عنوان اتاق / جلسه"}
+                  </label>
+                  <input
+                    type="text"
+                    required={roomType !== "class"}
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder={
+                      roomType === "staff_meeting"
+                        ? "مثال: جلسات کادر"
+                        : roomType === "custom"
+                        ? "مثال: جلسه شورای دبیران"
+                        : "مثال: ریاضی ۱"
+                    }
+                    className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    زمان‌بندی شروع (اختیاری)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    dir="ltr"
+                    value={startsAtInput}
+                    onChange={(e) => setStartsAtInput(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    مدت (دقیقه)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={480}
+                    value={newDuration}
+                    onChange={(e) => setNewDuration(Number(e.target.value))}
+                    className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl tabular-nums"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">
-                  زمان‌بندی شروع (اختیاری)
-                </label>
-                <input
-                  type="datetime-local"
-                  dir="ltr"
-                  value={startsAtInput}
-                  onChange={(e) => setStartsAtInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">
-                  مدت (دقیقه)
-                </label>
-                <input
-                  type="number"
-                  min={10}
-                  max={480}
-                  value={newDuration}
-                  onChange={(e) => setNewDuration(Number(e.target.value))}
-                  className="w-full px-4 py-2.5 text-sm bg-[#F8F9FB] border border-[#E8EAEF] rounded-xl tabular-nums"
-                />
-              </div>
+
+              {roomType !== "class" && (
+                <div className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2 text-xs">
+                  <div className="font-bold text-[#111827]">
+                    نقش‌های مجاز برای ورود به این اتاق:
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    {(
+                      [
+                        { role: "admin", label: "مدیر کل" },
+                        { role: "deputy", label: "معاون" },
+                        { role: "teacher", label: "دبیر" },
+                        { role: "student", label: "دانش‌آموز" },
+                      ] as const
+                    ).map((item) => (
+                      <label
+                        key={item.role}
+                        className="inline-flex items-center gap-1.5 cursor-pointer font-semibold"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={allowedRoles.includes(item.role)}
+                          onChange={() => toggleAllowedRole(item.role)}
+                          className="accent-[#0F766E]"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5 p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] text-xs">
@@ -1036,29 +1191,55 @@ export function OnlineClassPanel({
                         </div>
                       )}
 
-                      <button
-                        onClick={() =>
-                          handleJoinRoom(
-                            room,
-                            isStudentMode ? "attendee" : "host"
-                          )
-                        }
-                        disabled={joiningId === room.id || !canAccessClassroom}
-                        className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
-                      >
-                        {joiningId === room.id ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Video className="w-4 h-4" />
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() =>
+                            handleJoinRoom(
+                              room,
+                              isStudentMode ? "attendee" : "host"
+                            )
+                          }
+                          disabled={joiningId === room.id || !canAccessClassroom}
+                          className="flex-1 py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
+                        >
+                          {joiningId === room.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : isGhostMode ? (
+                            <Ghost className="w-4 h-4" />
+                          ) : (
+                            <Video className="w-4 h-4" />
+                          )}
+                          {!canAccessClassroom
+                            ? "دسترسی ورود به کلاس غیرفعال است"
+                            : joiningId === room.id
+                            ? "در حال اتصال به کلاس..."
+                            : isGhostMode
+                            ? "ورود مخفی / ناظر (حالت روح)"
+                            : isStudentMode
+                            ? "ورود به کلاس آنلاین"
+                            : "ورود به کلاس (میزبان / دبیر)"}
+                        </button>
+                        {!isStudentMode && canDeleteClass && (
+                          <button
+                            type="button"
+                            disabled={deletingRoomId === room.id}
+                            onClick={() => handleDeleteRoom(room.id)}
+                            className={`px-3 py-3 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 ${
+                              confirmDeleteRoomId === room.id
+                                ? "bg-rose-600 text-white"
+                                : "bg-rose-50 text-rose-600 hover:bg-rose-100"
+                            }`}
+                            title="حذف اتاق آنلاین"
+                          >
+                            {deletingRoomId === room.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-4 h-4" />
+                            )}
+                            {confirmDeleteRoomId === room.id && "تایید حذف"}
+                          </button>
                         )}
-                        {!canAccessClassroom
-                          ? "دسترسی ورود به کلاس غیرفعال است"
-                          : joiningId === room.id
-                          ? "در حال اتصال به کلاس..."
-                          : isStudentMode
-                          ? "ورود به کلاس آنلاین"
-                          : "ورود به کلاس (میزبان / دبیر)"}
-                      </button>
+                      </div>
                     </div>
                   </div>
                 );

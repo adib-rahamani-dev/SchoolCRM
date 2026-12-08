@@ -36,6 +36,7 @@ interface CustomClassroomFrameProps {
   participantId: string;
   participantName: string;
   isStudentMode: boolean;
+  isGhostMode?: boolean;
   checkIntervalMinutes?: number;
   onExit: () => void;
   onRefreshEmbed: () => void;
@@ -49,6 +50,7 @@ export function CustomClassroomFrame({
   participantId,
   participantName,
   isStudentMode,
+  isGhostMode = false,
   checkIntervalMinutes = 10,
   onExit,
   onRefreshEmbed,
@@ -256,8 +258,9 @@ export function CustomClassroomFrame({
     }
   };
 
-  // Automatically record classroom entry & exit (including tab close)
+  // Automatically record classroom entry & exit (skipped in Ghost Mode)
   useEffect(() => {
+    if (isGhostMode) return;
     let active = true;
     const pingStart = performance.now();
     fetch("/api/attendance/live", {
@@ -870,7 +873,7 @@ export function CustomClassroomFrame({
       </div>
 
       <AttendanceVerificationPrompt
-        enabled={isStudentMode}
+        enabled={isStudentMode && !isGhostMode}
         roomId={room.id}
         participantId={participantId}
         recordIdRef={recordIdRef}

@@ -30,6 +30,7 @@ interface StudentPortalProps {
   exams: OnlineExam[];
   scheduleSlots: ScheduleSlot[];
   canAccessClassroom?: boolean;
+  isGhostMode?: boolean;
   checkIntervalMinutes?: number;
   onAuditLog: (
     action: string,
@@ -44,6 +45,7 @@ export function StudentPortal({
   exams,
   scheduleSlots,
   canAccessClassroom = true,
+  isGhostMode = false,
   checkIntervalMinutes = 10,
   onAuditLog,
 }: StudentPortalProps) {
@@ -301,6 +303,7 @@ export function StudentPortal({
           externalUserId={student.id}
           canCreateClass={false}
           canAccessClassroom={canAccessClassroom}
+          isGhostMode={isGhostMode}
           checkIntervalMinutes={checkIntervalMinutes}
         />
       )}

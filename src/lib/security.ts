@@ -10,8 +10,13 @@ export interface SessionPayload {
   nationalId: string;
   classId?: string;
   classCode?: string;
+  assignedClasses?: string[];
   isSupervisor?: boolean;
   ghostMode?: boolean;
+  realAdminId?: string;
+  realAdminName?: string;
+  realAdminRole?: UserRole;
+  realAdminNationalId?: string;
   issuedAt: number;
   expiresAt: number;
 }

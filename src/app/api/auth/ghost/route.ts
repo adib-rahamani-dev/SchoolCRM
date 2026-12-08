@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionFromRequest } from "@/lib/rosterServer";
+import { readSchoolDb } from "@/lib/db";
+import {
+  getSessionFromRequest,
+  resolveStaffList,
+  resolveStudentsList,
+} from "@/lib/rosterServer";
 import { signSessionToken, type SessionPayload } from "@/lib/security";
 
 const ghostSchema = z.object({
   enabled: z.boolean(),
+  targetUserId: z.string().min(1).max(80).optional(),
+  targetType: z.enum(["staff", "student"]).optional(),
 });
 
 export async function POST(request: Request) {
@@ -17,7 +24,11 @@ export async function POST(request: Request) {
       );
     }
 
-    if (session.role !== "admin") {
+    const canToggleGhost =
+      session.role === "admin" ||
+      Boolean(session.realAdminId && session.ghostMode);
+
+    if (!canToggleGhost) {
       return NextResponse.json(
         { ok: false, error: "حالت روح فقط برای مدیر کل مجاز است." },
         { status: 403 }
@@ -33,11 +44,90 @@ export async function POST(request: Request) {
       );
     }
 
-    // Zero audit log recorded when toggling ghost mode
-    const updatedPayload: SessionPayload = {
-      ...session,
-      ghostMode: parsed.data.enabled,
-    };
+    let updatedPayload: SessionPayload;
+
+    if (!parsed.data.enabled) {
+      // Exit Ghost Mode: restore original admin identity
+      updatedPayload = {
+        userId: session.realAdminId || session.userId,
+        name: session.realAdminName || session.name,
+        role: session.realAdminRole || "admin",
+        nationalId: session.realAdminNationalId || session.nationalId,
+        isSupervisor: session.isSupervisor,
+        ghostMode: false,
+        issuedAt: session.issuedAt,
+        expiresAt: session.expiresAt,
+      };
+    } else {
+      const realAdminId = session.realAdminId || session.userId;
+      const realAdminName = session.realAdminName || session.name;
+      const realAdminRole = session.realAdminRole || session.role;
+      const realAdminNationalId =
+        session.realAdminNationalId || session.nationalId;
+
+      if (parsed.data.targetUserId) {
+        const db = await readSchoolDb();
+        const students = resolveStudentsList(db);
+        const staff = resolveStaffList(db);
+
+        const targetStudent =
+          parsed.data.targetType !== "staff"
+            ? students.find((s) => s.id === parsed.data.targetUserId)
+            : undefined;
+        const targetStaff =
+          !targetStudent && parsed.data.targetType !== "student"
+            ? staff.find((m) => m.id === parsed.data.targetUserId)
+            : undefined;
+
+        if (targetStudent) {
+          updatedPayload = {
+            userId: targetStudent.id,
+            name: targetStudent.name,
+            role: "student",
+            nationalId: targetStudent.nationalId,
+            classId: targetStudent.classId,
+            classCode: targetStudent.classCode,
+            ghostMode: true,
+            realAdminId,
+            realAdminName,
+            realAdminRole,
+            realAdminNationalId,
+            issuedAt: session.issuedAt,
+            expiresAt: session.expiresAt,
+          };
+        } else if (targetStaff) {
+          updatedPayload = {
+            userId: targetStaff.id,
+            name: targetStaff.name,
+            role: targetStaff.role,
+            nationalId: targetStaff.nationalId,
+            assignedClasses: targetStaff.assignedClasses,
+            ghostMode: true,
+            realAdminId,
+            realAdminName,
+            realAdminRole,
+            realAdminNationalId,
+            issuedAt: session.issuedAt,
+            expiresAt: session.expiresAt,
+          };
+        } else {
+          return NextResponse.json(
+            { ok: false, error: "کاربر هدف برای حالت روح یافت نشد." },
+            { status: 404 }
+          );
+        }
+      } else {
+        // Silent supervision mode as admin without switching panel
+        updatedPayload = {
+          ...session,
+          ghostMode: true,
+          realAdminId,
+          realAdminName,
+          realAdminRole,
+          realAdminNationalId,
+        };
+      }
+    }
 
     const token = signSessionToken(updatedPayload);
     const isHttps =

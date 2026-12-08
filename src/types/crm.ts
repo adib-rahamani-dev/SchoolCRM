@@ -205,3 +205,12 @@ export const DEFAULT_MAINTENANCE_MODE: MaintenanceModeConfig = {
   endsAt: null,
   durationMinutes: 15,
 };
+
+export interface OnlineRoomMeta {
+  roomId: string;
+  title: string;
+  roomType: "class" | "staff_meeting" | "custom";
+  allowedRoles: UserRole[];
+  classCode?: string;
+  createdAt: string;
+}

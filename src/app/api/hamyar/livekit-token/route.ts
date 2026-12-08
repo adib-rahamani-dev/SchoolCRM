@@ -46,12 +46,24 @@ export async function POST(request: Request) {
     }
 
     const { roomId, ttlSeconds } = parsed.data;
+    const roomMeta = db.onlineRoomMeta?.[roomId];
+    if (
+      roomMeta &&
+      session.role !== "admin" &&
+      !roomMeta.allowedRoles.includes(session.role)
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "شما مجاز به ورود به این اتاق نیستید." },
+        { status: 403 }
+      );
+    }
+
     let effectiveRole = parsed.data.role;
     let effectiveName = parsed.data.participantName;
     let effectiveUserId = parsed.data.externalUserId;
 
     if (session.ghostMode || session.isSupervisor) {
-      effectiveName = "حالت روح";
+      effectiveName = "ناظر نامرئی";
       effectiveUserId = "ghost-admin";
     }
 

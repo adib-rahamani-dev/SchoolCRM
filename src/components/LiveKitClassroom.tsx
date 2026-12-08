@@ -48,6 +48,7 @@ interface LiveKitClassroomProps {
   participantId: string;
   participantName: string;
   isStudentMode: boolean;
+  isGhostMode?: boolean;
   checkIntervalMinutes?: number;
   onExit: () => void;
   onToggleLock?: () => void;
@@ -79,6 +80,7 @@ export function LiveKitClassroom({
   participantId,
   participantName,
   isStudentMode,
+  isGhostMode = false,
   checkIntervalMinutes = 10,
   onExit,
   onToggleLock,
@@ -178,8 +180,9 @@ export function LiveKitClassroom({
     return () => clearInterval(timer);
   }, []);
 
-  // Live Attendance Tracking (Enter + 20s Heartbeat + Exit)
+  // Live Attendance Tracking (Enter + 10s Heartbeat + Exit, skipped in Ghost Mode)
   useEffect(() => {
+    if (isGhostMode) return;
     let active = true;
     const enterStart = performance.now();
     fetch("/api/attendance/live", {
@@ -1325,7 +1328,7 @@ export function LiveKitClassroom({
       </div>
 
       <AttendanceVerificationPrompt
-        enabled={isStudentMode}
+        enabled={isStudentMode && !isGhostMode}
         roomId={room.id}
         participantId={participantId}
         recordIdRef={recordIdRef}

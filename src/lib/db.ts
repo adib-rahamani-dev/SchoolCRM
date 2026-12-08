@@ -8,6 +8,7 @@ import {
   type DirectLetter,
   type MaintenanceModeConfig,
   type OnlineExam,
+  type OnlineRoomMeta,
   type RoomChatMessage,
   type ScheduleSlot,
   type SchoolClass,
@@ -121,6 +122,8 @@ export interface SchoolDbData {
   schoolSettings: SchoolSettings;
   rolePermissions?: RolePermissionsConfig;
   maintenanceMode?: MaintenanceModeConfig;
+  onlineRoomMeta?: Record<string, OnlineRoomMeta>;
+  deletedHamyarRoomIds?: string[];
   supervisorProfile?: { name: string };
 }
 
@@ -233,6 +236,13 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
           ? parsed.maintenanceMode
           : {}),
       },
+      onlineRoomMeta:
+        parsed.onlineRoomMeta && typeof parsed.onlineRoomMeta === "object"
+          ? parsed.onlineRoomMeta
+          : {},
+      deletedHamyarRoomIds: Array.isArray(parsed.deletedHamyarRoomIds)
+        ? parsed.deletedHamyarRoomIds
+        : [],
       supervisorProfile:
         parsed.supervisorProfile && typeof parsed.supervisorProfile === "object"
           ? parsed.supervisorProfile
@@ -272,6 +282,8 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
       rolePermissions: { ...DEFAULT_GRANULAR_PERMISSIONS },
       maintenanceMode: { ...DEFAULT_MAINTENANCE_MODE },
+      onlineRoomMeta: {},
+      deletedHamyarRoomIds: [],
       supervisorProfile: undefined,
     };
   }

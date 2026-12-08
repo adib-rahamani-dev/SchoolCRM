@@ -54,6 +54,7 @@ export async function GET(request: Request) {
         ...verified,
         name: staffMember.name,
         role: staffMember.role,
+        assignedClasses: staffMember.assignedClasses,
       };
     }
   }
