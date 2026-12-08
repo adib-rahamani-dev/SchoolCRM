@@ -698,13 +698,13 @@ export function CustomClassroomFrame({
       )}
 
       {/* Full-Height Responsive Classroom Iframe + Colored Chat Drawer */}
-      <div className="relative flex-1 min-h-0 w-full bg-[#0B0F17]">
+      <div className="relative flex-1 min-h-[70dvh] sm:min-h-0 w-full bg-[#0B0F17]">
         <iframe
           key={iframeKey}
           src={embedUrl}
           title={room.title}
           className="absolute inset-0 w-full h-full border-0"
-          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
+          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-read; clipboard-write"
           allowFullScreen
         />
 

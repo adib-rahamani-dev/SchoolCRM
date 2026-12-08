@@ -53,6 +53,8 @@ interface OnlineClassPanelProps {
   studentClassCode?: string;
   participantName?: string;
   externalUserId?: string;
+  canCreateClass?: boolean;
+  canAccessClassroom?: boolean;
   onRoomsUpdated?: (rooms: HamyarRoom[]) => void;
 }
 
@@ -76,6 +78,8 @@ export function OnlineClassPanel({
   studentClassCode,
   participantName = "مدیر مجموعه",
   externalUserId = "admin-1",
+  canCreateClass = true,
+  canAccessClassroom = true,
   onRoomsUpdated,
 }: OnlineClassPanelProps) {
   const [subTab, setSubTab] = useState<"rooms" | "members">("rooms");
@@ -572,7 +576,7 @@ export function OnlineClassPanel({
               />
             </button>
 
-            {!isStudentMode && subTab === "rooms" && (
+            {!isStudentMode && canCreateClass && subTab === "rooms" && (
               <button
                 onClick={() => setShowCreateModal(true)}
                 className="px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
@@ -798,7 +802,7 @@ export function OnlineClassPanel({
                     : "روی دکمه «ساخت کلاس جدید» کلیک کنید تا کلاس آنلاین در همیار ساخته شود."}
                 </p>
               </div>
-              {!isStudentMode && rooms.length === 0 && (
+              {!isStudentMode && canCreateClass && rooms.length === 0 && (
                 <button
                   onClick={() => setShowCreateModal(true)}
                   className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
@@ -1031,7 +1035,7 @@ export function OnlineClassPanel({
                             isStudentMode ? "attendee" : "host"
                           )
                         }
-                        disabled={joiningId === room.id}
+                        disabled={joiningId === room.id || !canAccessClassroom}
                         className="w-full py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
                       >
                         {joiningId === room.id ? (
@@ -1039,7 +1043,9 @@ export function OnlineClassPanel({
                         ) : (
                           <Video className="w-4 h-4" />
                         )}
-                        {joiningId === room.id
+                        {!canAccessClassroom
+                          ? "دسترسی ورود به کلاس غیرفعال است"
+                          : joiningId === room.id
                           ? "در حال اتصال به کلاس..."
                           : isStudentMode
                           ? "ورود به کلاس آنلاین"

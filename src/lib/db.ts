@@ -1,10 +1,12 @@
 import fs from "fs/promises";
 import path from "path";
 import {
+  DEFAULT_MAINTENANCE_MODE,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
   type BroadcastMessage,
   type DirectLetter,
+  type MaintenanceModeConfig,
   type OnlineExam,
   type RoomChatMessage,
   type ScheduleSlot,
@@ -13,7 +15,11 @@ import {
   type StaffMember,
   type Student,
 } from "@/types/crm";
-import type { AuditEvent } from "@/lib/security";
+import {
+  DEFAULT_GRANULAR_PERMISSIONS,
+  type AuditEvent,
+  type RolePermissionsConfig,
+} from "@/lib/security";
 
 export type { SchoolSettings };
 
@@ -54,8 +60,10 @@ export interface AnnouncementRecord {
   title: string;
   body: string;
   targetClass: string;
+  priority?: "normal" | "urgent";
   author: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SubjectDefinition {
@@ -111,6 +119,8 @@ export interface SchoolDbData {
   assignments: AssignmentItem[] | null;
   auditLogs: AuditEvent[] | null;
   schoolSettings: SchoolSettings;
+  rolePermissions?: RolePermissionsConfig;
+  maintenanceMode?: MaintenanceModeConfig;
   supervisorProfile?: { name: string };
 }
 
@@ -211,6 +221,18 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
           ? parsed.schoolSettings
           : {}),
       },
+      rolePermissions: {
+        ...DEFAULT_GRANULAR_PERMISSIONS,
+        ...(parsed.rolePermissions && typeof parsed.rolePermissions === "object"
+          ? parsed.rolePermissions
+          : {}),
+      },
+      maintenanceMode: {
+        ...DEFAULT_MAINTENANCE_MODE,
+        ...(parsed.maintenanceMode && typeof parsed.maintenanceMode === "object"
+          ? parsed.maintenanceMode
+          : {}),
+      },
       supervisorProfile:
         parsed.supervisorProfile && typeof parsed.supervisorProfile === "object"
           ? parsed.supervisorProfile
@@ -248,6 +270,8 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       assignments: null,
       auditLogs: null,
       schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
+      rolePermissions: { ...DEFAULT_GRANULAR_PERMISSIONS },
+      maintenanceMode: { ...DEFAULT_MAINTENANCE_MODE },
       supervisorProfile: undefined,
     };
   }

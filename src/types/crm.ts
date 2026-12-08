@@ -188,3 +188,18 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   welcomeBanner: "",
   allowStudentNameEdit: false,
 };
+
+export interface MaintenanceModeConfig {
+  enabled: boolean;
+  message: string;
+  endsAt: string | null;
+  durationMinutes?: number;
+  updatedAt?: string;
+}
+
+export const DEFAULT_MAINTENANCE_MODE: MaintenanceModeConfig = {
+  enabled: false,
+  message: "سامانه در حال بروزرسانی و ارتقای زیرساخت است. لطفاً شکیبا باشید.",
+  endsAt: null,
+  durationMinutes: 15,
+};

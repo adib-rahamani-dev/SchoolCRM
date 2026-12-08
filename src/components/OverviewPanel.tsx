@@ -15,6 +15,8 @@ import {
   Trash2,
   Loader2,
   Sparkles,
+  Pencil,
+  X,
 } from "lucide-react";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { AnnouncementRecord } from "@/lib/db";
@@ -53,11 +55,23 @@ export function OverviewPanel({
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [annTarget, setAnnTarget] = useState("all");
+  const [annPriority, setAnnPriority] = useState<"normal" | "urgent">("normal");
   const [alsoBroadcast, setAlsoBroadcast] = useState(true);
   const [annSentMsg, setAnnSentMsg] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [deletingAnnId, setDeletingAnnId] = useState<string | null>(null);
+  const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(
+    null
+  );
+  const [editingAnn, setEditingAnn] = useState<AnnouncementRecord | null>(null);
+  const [editAnnTitle, setEditAnnTitle] = useState("");
+  const [editAnnBody, setEditAnnBody] = useState("");
+  const [editAnnTarget, setEditAnnTarget] = useState("all");
+  const [editAnnPriority, setEditAnnPriority] = useState<"normal" | "urgent">(
+    "normal"
+  );
+  const [savingEditAnn, setSavingEditAnn] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -88,20 +102,27 @@ export function OverviewPanel({
           title: annTitle.trim(),
           body: annBody.trim(),
           targetClass: annTarget,
+          priority: annPriority,
           author: authorName,
         }),
       });
       const data = await res.json();
       if (res.ok && data.ok) {
         if (alsoBroadcast) {
+          const broadcastRole =
+            annTarget === "teachers"
+              ? "staff"
+              : annTarget === "students"
+              ? "students"
+              : "all";
           await fetch("/api/crm/broadcast", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               title: annTitle.trim(),
               body: annBody.trim(),
-              targetRole: "all",
-              priority: "normal",
+              targetRole: broadcastRole,
+              priority: annPriority,
             }),
           }).catch(() => {});
         }
@@ -110,10 +131,11 @@ export function OverviewPanel({
         }
         setAnnTitle("");
         setAnnBody("");
+        setAnnPriority("normal");
         setAnnSentMsg(
           alsoBroadcast
-            ? "اطلاعیه منتشر شد و نوتیفیکیشن فوری برای همه ارسال گردید."
-            : "اطلاعیه در تابلوی همه دانش‌آموزان هدف منتشر شد."
+            ? "اطلاعیه منتشر شد و نوتیفیکیشن فوری ارسال گردید."
+            : "اطلاعیه با موفقیت منتشر شد."
         );
         onNotify?.("success", "اطلاعیه با موفقیت منتشر شد.");
         setTimeout(() => setAnnSentMsg(null), 3000);
@@ -126,6 +148,10 @@ export function OverviewPanel({
   };
 
   const handleDeleteAnnouncement = async (id: string) => {
+    if (confirmDeleteAnnId !== id) {
+      setConfirmDeleteAnnId(id);
+      return;
+    }
     setDeletingAnnId(id);
     onNotify?.("updating", "در حال حذف اطلاعیه...");
     try {
@@ -135,6 +161,7 @@ export function OverviewPanel({
       );
       if (res.ok) {
         setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+        setConfirmDeleteAnnId(null);
         onNotify?.("success", "اطلاعیه حذف شد.");
       } else {
         onNotify?.("error", "خطا در حذف اطلاعیه.");
@@ -142,6 +169,55 @@ export function OverviewPanel({
     } finally {
       setDeletingAnnId(null);
     }
+  };
+
+  const openEditAnnouncement = (ann: AnnouncementRecord) => {
+    setEditingAnn(ann);
+    setEditAnnTitle(ann.title);
+    setEditAnnBody(ann.body);
+    setEditAnnTarget(ann.targetClass || "all");
+    setEditAnnPriority(ann.priority === "urgent" ? "urgent" : "normal");
+  };
+
+  const handleSaveEditAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAnn || !editAnnTitle.trim() || !editAnnBody.trim() || savingEditAnn)
+      return;
+    setSavingEditAnn(true);
+    onNotify?.("updating", "در حال بروزرسانی اطلاعیه...");
+    try {
+      const res = await fetch("/api/crm/store", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "announcement",
+          id: editingAnn.id,
+          title: editAnnTitle.trim(),
+          body: editAnnBody.trim(),
+          targetClass: editAnnTarget,
+          priority: editAnnPriority,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.announcement) {
+        setAnnouncements((prev) =>
+          prev.map((a) => (a.id === editingAnn.id ? data.announcement : a))
+        );
+        setEditingAnn(null);
+        onNotify?.("success", "اطلاعیه بروزرسانی شد.");
+      } else {
+        onNotify?.("error", data.error || "خطا در بروزرسانی اطلاعیه.");
+      }
+    } finally {
+      setSavingEditAnn(false);
+    }
+  };
+
+  const getTargetLabel = (target: string) => {
+    if (target === "all") return "همه کاربران";
+    if (target === "teachers") return "دبیران و کادر";
+    if (target === "students") return "همه دانش‌آموزان";
+    return `کلاس ${target}`;
   };
 
   return (
@@ -330,94 +406,125 @@ export function OverviewPanel({
         </div>
       </div>
 
-      {/* Publish Announcement Card + Recent Announcements */}
-      <form
-        onSubmit={handlePublishAnnouncement}
-        className="card-clean p-6 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold inline-flex items-center gap-2">
-            <Megaphone className="w-4 h-4 text-[#0F766E]" />
-            ارسال اطلاعیه به تابلوی اعلانات دانش‌آموزان
-          </h2>
-          {annSentMsg && (
-            <span className="text-xs font-semibold text-emerald-600">
-              {annSentMsg}
-            </span>
-          )}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-          <input
-            type="text"
-            value={annTitle}
-            onChange={(e) => setAnnTitle(e.target.value)}
-            placeholder="عنوان اطلاعیه..."
-            className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
-          />
-          <select
-            value={annTarget}
-            onChange={(e) => setAnnTarget(e.target.value)}
-            className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
-          >
-            <option value="all">همه دانش‌آموزان مدرسه</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.code}>
-                فقط کلاس {c.code}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={annBody}
-            onChange={(e) => setAnnBody(e.target.value)}
-            placeholder="متن پیام یا اطلاعیه..."
-            className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
-          />
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-xs text-[#6B7280] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={alsoBroadcast}
-              onChange={(e) => setAlsoBroadcast(e.target.checked)}
-              className="accent-[#0F766E]"
-            />
-            <span className="font-semibold">
-              ارسال همزمان به صورت نوتیفیکیشن فوری با صدا برای همه
-            </span>
-          </label>
-          <button
-            type="submit"
-            disabled={publishing}
-            className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            {publishing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            {publishing ? "در حال انتشار..." : "انتشار اطلاعیه"}
-          </button>
-        </div>
-
-        {announcements.length > 0 && (
-          <div className="pt-4 border-t border-[#E8EAEF] space-y-2.5">
-            <div className="text-xs font-bold text-[#6B7280]">
-              اطلاعیه‌های منتشرشده ({announcements.length})
+      {/* Announcements Management & List */}
+      <div className="card-clean p-6 space-y-5">
+        {canManageAnnouncements && (
+          <form onSubmit={handlePublishAnnouncement} className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold inline-flex items-center gap-2">
+                <Megaphone className="w-4 h-4 text-[#0F766E]" />
+                مدیریت و انتشار اطلاعیه
+              </h2>
+              {annSentMsg && (
+                <span className="text-xs font-semibold text-emerald-600">
+                  {annSentMsg}
+                </span>
+              )}
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <input
+                type="text"
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="عنوان اطلاعیه..."
+                className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
+              />
+              <select
+                value={annTarget}
+                onChange={(e) => setAnnTarget(e.target.value)}
+                className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
+              >
+                <option value="all">همه کاربران (سراسری)</option>
+                <option value="teachers">فقط دبیران و کادر</option>
+                <option value="students">همه دانش‌آموزان</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.code}>
+                    فقط کلاس {c.code}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={annPriority}
+                onChange={(e) =>
+                  setAnnPriority(e.target.value as "normal" | "urgent")
+                }
+                className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
+              >
+                <option value="normal">اولویت عادی</option>
+                <option value="urgent">فوری / مهم</option>
+              </select>
+              <input
+                type="text"
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="متن پیام یا اطلاعیه..."
+                className="px-3.5 py-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-[#6B7280] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alsoBroadcast}
+                  onChange={(e) => setAlsoBroadcast(e.target.checked)}
+                  className="accent-[#0F766E]"
+                />
+                <span className="font-semibold">
+                  ارسال همزمان به صورت نوتیفیکیشن پاپ‌آپ با صدا
+                </span>
+              </label>
+              <button
+                type="submit"
+                disabled={publishing}
+                className="px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {publishing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                {publishing ? "در حال انتشار..." : "انتشار اطلاعیه"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div
+          className={`${
+            canManageAnnouncements ? "pt-4 border-t border-[#E8EAEF]" : ""
+          } space-y-2.5`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-[#6B7280]">
+            <span className="inline-flex items-center gap-1.5">
+              <Megaphone className="w-4 h-4 text-[#0F766E]" />
+              اطلاعیه‌های منتشرشده ({announcements.length})
+            </span>
+          </div>
+          {announcements.length === 0 ? (
+            <p className="text-xs text-[#6B7280] py-2">
+              هنوز اطلاعیه‌ای ثبت نشده است.
+            </p>
+          ) : (
             <div className="space-y-2">
-              {announcements.slice(0, 5).map((ann) => (
+              {announcements.slice(0, 10).map((ann) => (
                 <div
                   key={ann.id}
-                  className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-start justify-between gap-3 text-xs"
+                  className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs ${
+                    ann.priority === "urgent"
+                      ? "bg-amber-500/5 border-amber-500/30"
+                      : "bg-[#F8F9FB] border-[#E8EAEF]"
+                  }`}
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold">{ann.title}</span>
+                      {ann.priority === "urgent" && (
+                        <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 text-[10px] font-bold">
+                          فوری
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] text-[10px] font-semibold">
-                        {ann.targetClass === "all"
-                          ? "همه مدرسه"
-                          : `کلاس ${ann.targetClass}`}
+                        {getTargetLabel(ann.targetClass)}
                       </span>
                       <span className="text-[11px] text-[#6B7280]">
                         توسط {ann.author}
@@ -426,26 +533,131 @@ export function OverviewPanel({
                     <p className="text-[#6B7280]">{ann.body}</p>
                   </div>
                   {canManageAnnouncements && (
-                    <button
-                      type="button"
-                      disabled={deletingAnnId === ann.id}
-                      onClick={() => handleDeleteAnnouncement(ann.id)}
-                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50 shrink-0"
-                      title="حذف اطلاعیه"
-                    >
-                      {deletingAnnId === ann.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditAnnouncement(ann)}
+                        className="p-1.5 rounded-lg text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer"
+                        title="ویرایش اطلاعیه"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingAnnId === ann.id}
+                        onClick={() => handleDeleteAnnouncement(ann.id)}
+                        className={`px-2 py-1 rounded-lg cursor-pointer disabled:opacity-50 inline-flex items-center gap-1 text-[11px] font-semibold ${
+                          confirmDeleteAnnId === ann.id
+                            ? "bg-rose-600 text-white"
+                            : "text-rose-600 hover:bg-rose-50"
+                        }`}
+                        title="حذف اطلاعیه"
+                      >
+                        {deletingAnnId === ann.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        {confirmDeleteAnnId === ann.id && "تایید"}
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
-          </div>
-        )}
-      </form>
+          )}
+        </div>
+      </div>
+
+      {/* Edit Announcement Modal */}
+      {editingAnn && canManageAnnouncements && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditAnnouncement}
+            className="card-clean w-full max-w-md p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
+              <h3 className="text-sm font-extrabold">ویرایش اطلاعیه</h3>
+              <button
+                type="button"
+                onClick={() => setEditingAnn(null)}
+                className="text-[#6B7280] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">عنوان اطلاعیه</label>
+              <input
+                type="text"
+                required
+                value={editAnnTitle}
+                onChange={(e) => setEditAnnTitle(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">مخاطب هدف</label>
+                <select
+                  value={editAnnTarget}
+                  onChange={(e) => setEditAnnTarget(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="all">همه کاربران</option>
+                  <option value="teachers">فقط دبیران و کادر</option>
+                  <option value="students">همه دانش‌آموزان</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.code}>
+                      فقط کلاس {c.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">اولویت</label>
+                <select
+                  value={editAnnPriority}
+                  onChange={(e) =>
+                    setEditAnnPriority(e.target.value as "normal" | "urgent")
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="normal">عادی</option>
+                  <option value="urgent">فوری / مهم</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">متن اطلاعیه</label>
+              <textarea
+                rows={4}
+                required
+                value={editAnnBody}
+                onChange={(e) => setEditAnnBody(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8EAEF]"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingAnn(null)}
+                className="px-4 py-2 rounded-xl border border-[#E8EAEF] text-[#6B7280] cursor-pointer"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={savingEditAnn}
+                className="px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {savingEditAnn && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                ذخیره تغییرات
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

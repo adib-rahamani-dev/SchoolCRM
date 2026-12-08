@@ -6,6 +6,8 @@ import {
   cleanPlainText,
   getClientIpFromRequest,
   getSessionFromRequest,
+  hasDbPermission,
+  resolveMaintenanceMode,
 } from "@/lib/rosterServer";
 import type { BroadcastMessage } from "@/types/crm";
 
@@ -39,10 +41,27 @@ export async function GET(request: Request) {
     (l) => l.recipientId === session.userId && !l.readAt
   );
 
+  const announcements = db.announcements
+    .filter((a) => {
+      if (a.targetClass === "all") return true;
+      if (a.targetClass === "teachers") return !isStudent;
+      if (a.targetClass === "students") return isStudent;
+      if (isStudent) {
+        return (
+          Boolean(session.classCode) &&
+          a.targetClass.toLowerCase() === session.classCode!.toLowerCase()
+        );
+      }
+      return true;
+    })
+    .slice(0, 30);
+
   return NextResponse.json({
     ok: true,
     broadcasts,
+    announcements,
     unreadLetters,
+    maintenanceMode: resolveMaintenanceMode(db),
     serverNow: Date.now(),
   });
 }
@@ -57,9 +76,10 @@ export async function POST(request: Request) {
       );
     }
 
-    if (session.role === "student") {
+    const db = await readSchoolDb();
+    if (!hasDbPermission(db, session.role, "manage_announcements")) {
       return NextResponse.json(
-        { ok: false, error: "دانش‌آموز مجاز به انتشار پیام همگانی نیست." },
+        { ok: false, error: "دسترسی انتشار پیام همگانی برای نقش شما فعال نیست." },
         { status: 403 }
       );
     }
@@ -73,7 +93,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const db = await readSchoolDb();
     const isGhost = Boolean(session.ghostMode || session.isSupervisor);
     const broadcast: BroadcastMessage = {
       id: `brd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -116,10 +135,10 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const session = getSessionFromRequest(request);
-    if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+    if (!session) {
       return NextResponse.json(
-        { ok: false, error: "دسترسی حذف فقط برای مدیر یا معاون مجاز است." },
-        { status: 403 }
+        { ok: false, error: "احراز هویت انجام نشده است." },
+        { status: 401 }
       );
     }
 
@@ -132,6 +151,12 @@ export async function DELETE(request: Request) {
     }
 
     const db = await readSchoolDb();
+    if (!hasDbPermission(db, session.role, "manage_announcements")) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی حذف پیام برای نقش شما فعال نیست." },
+        { status: 403 }
+      );
+    }
     db.broadcastMessages = db.broadcastMessages.filter((b) => b.id !== id);
     await writeSchoolDb(db);
     return NextResponse.json({ ok: true });

@@ -19,7 +19,11 @@ import {
   Mail,
 } from "lucide-react";
 import type { SchoolClass, StaffMember, Student } from "@/types/crm";
-import type { UserRole } from "@/lib/security";
+import {
+  hasGranularPermission,
+  type RolePermissionsConfig,
+  type UserRole,
+} from "@/lib/security";
 import type { StoredExamResult } from "@/lib/db";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 
@@ -31,6 +35,7 @@ interface PeopleAndClassesPanelProps {
   studentPasswords?: Record<string, string>;
   currentRole: UserRole;
   currentUserId: string;
+  rolePermissions?: RolePermissionsConfig;
   isGhostMode?: boolean;
   onSendLetterTo?: (person: { id: string; name: string }) => void;
   onRosterAction: (
@@ -50,6 +55,7 @@ export function PeopleAndClassesPanel({
   studentPasswords = {},
   currentRole,
   currentUserId,
+  rolePermissions,
   isGhostMode = false,
   onSendLetterTo,
   onRosterAction,
@@ -58,8 +64,40 @@ export function PeopleAndClassesPanel({
   onAddClass,
 }: PeopleAndClassesPanelProps) {
   const isAdmin = currentRole === "admin";
-  const canManageStudentsAndClasses =
-    currentRole === "admin" || currentRole === "deputy";
+  const canCreateClass = hasGranularPermission(
+    currentRole,
+    "create_class",
+    rolePermissions
+  );
+  const canEditClass = hasGranularPermission(
+    currentRole,
+    "edit_class",
+    rolePermissions
+  );
+  const canDeleteClass = hasGranularPermission(
+    currentRole,
+    "delete_class",
+    rolePermissions
+  );
+  const canManageClassMembers = hasGranularPermission(
+    currentRole,
+    "manage_class_members",
+    rolePermissions
+  );
+  const canManageTeachers =
+    isAdmin ||
+    hasGranularPermission(currentRole, "manage_teachers", rolePermissions);
+  const canManageStudents = hasGranularPermission(
+    currentRole,
+    "manage_students",
+    rolePermissions
+  );
+  const canManageStudentsAndClasses = canManageStudents;
+
+  // Class Members Add State
+  const [addMemberTeacherId, setAddMemberTeacherId] = useState("");
+  const [addMemberStudentId, setAddMemberStudentId] = useState("");
+  const [savingClassMember, setSavingClassMember] = useState(false);
 
   const [subTab, setSubTab] = useState<"classes" | "staff" | "students">(
     "classes"
@@ -612,7 +650,9 @@ export function PeopleAndClassesPanel({
             />
           </div>
 
-          {(subTab !== "staff" || isAdmin) && (
+          {((subTab === "classes" && canCreateClass) ||
+            (subTab === "staff" && canManageTeachers) ||
+            (subTab === "students" && canManageStudents)) && (
             <button
               onClick={() => setShowAddModal(true)}
               className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
@@ -658,7 +698,7 @@ export function PeopleAndClassesPanel({
                     حضور: {cls.attendanceRate}%
                   </span>
                   <div className="flex items-center gap-1.5">
-                    {canManageStudentsAndClasses && (
+                    {(canEditClass || canDeleteClass) && (
                       <button
                         onClick={() => openClassEditor(cls)}
                         className="px-2.5 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -669,11 +709,15 @@ export function PeopleAndClassesPanel({
                       </button>
                     )}
                     <button
-                      onClick={() => setInspectedClass(cls)}
+                      onClick={() => {
+                        setAddMemberTeacherId("");
+                        setAddMemberStudentId("");
+                        setInspectedClass(cls);
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
-                      لیست کلاس
+                      {canManageClassMembers ? "اعضای کلاس" : "لیست کلاس"}
                     </button>
                   </div>
                 </div>
@@ -725,7 +769,8 @@ export function PeopleAndClassesPanel({
                   </td>
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-1.5">
-                      {isAdmin && (
+                      {(isAdmin ||
+                        (canManageTeachers && member.role === "teacher")) && (
                         <button
                           onClick={() => openStaffEditor(member)}
                           className="px-3 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -833,15 +878,19 @@ export function PeopleAndClassesPanel({
         </div>
       )}
 
-      {/* Class Roster Modal */}
+      {/* Class Roster & Members Management Modal */}
       {inspectedClass && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="card-clean w-full max-w-2xl p-6 space-y-4 max-h-[85vh] flex flex-col">
+          <div className="card-clean w-full max-w-2xl p-6 space-y-4 max-h-[88vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
-              <h3 className="text-base font-extrabold">
-                لیست دانش‌آموزان کلاس {inspectedClass.title} (پایه{" "}
-                {inspectedClass.grade})
-              </h3>
+              <div>
+                <h3 className="text-base font-extrabold">
+                  اعضای کلاس {inspectedClass.title} (پایه {inspectedClass.grade})
+                </h3>
+                <p className="text-[11px] text-[#6B7280] mt-0.5">
+                  دبیران و دانش‌آموزان عضو این کلاس
+                </p>
+              </div>
               <button
                 onClick={() => setInspectedClass(null)}
                 className="p-1.5 rounded-lg text-[#6B7280] cursor-pointer"
@@ -849,46 +898,261 @@ export function PeopleAndClassesPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="overflow-y-auto divide-y divide-[#E8EAEF] text-xs">
-              {students
-                .filter((s) => s.classCode === inspectedClass.code)
-                .map((st, idx) => (
-                  <div
-                    key={st.id}
-                    className="py-3 flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-bold">
-                        {idx + 1}. {st.name}
-                      </span>
-                      <span className="text-[#6B7280] mr-2 font-mono">
-                        ({st.nationalId})
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {canManageStudentsAndClasses && (
-                        <button
-                          onClick={() => {
-                            setInspectedClass(null);
-                            openStudentEditor(st);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-[#F4F5F7] font-semibold cursor-pointer"
-                        >
-                          ویرایش
-                        </button>
-                      )}
-                      <button
-                        onClick={() => {
-                          setInspectedClass(null);
-                          openStudentDossier(st);
-                        }}
-                        className="px-3 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-semibold cursor-pointer"
-                      >
-                        پرونده
-                      </button>
-                    </div>
+
+            <div className="overflow-y-auto space-y-5 text-xs pr-1">
+              {/* Assigned Teachers Section */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-bold text-[#0F766E] inline-flex items-center gap-1.5">
+                    <UserCheck className="w-4 h-4" />
+                    دبیران کلاس (
+                    {
+                      staff.filter((m) =>
+                        m.assignedClasses.includes(inspectedClass.code)
+                      ).length
+                    }
+                    )
+                  </h4>
+                </div>
+
+                {canManageClassMembers && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
+                    <select
+                      value={addMemberTeacherId}
+                      onChange={(e) => setAddMemberTeacherId(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E8EAEF] bg-white font-semibold"
+                    >
+                      <option value="">انتخاب دبیر برای افزودن به کلاس...</option>
+                      {staff
+                        .filter(
+                          (m) => !m.assignedClasses.includes(inspectedClass.code)
+                        )
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.roleTitle})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!addMemberTeacherId || savingClassMember}
+                      onClick={async () => {
+                        if (!addMemberTeacherId || savingClassMember) return;
+                        setSavingClassMember(true);
+                        try {
+                          const ok = await onRosterAction(
+                            {
+                              action: "add_class_member",
+                              classId: inspectedClass.id,
+                              memberType: "teacher",
+                              memberId: addMemberTeacherId,
+                            },
+                            "دبیر به کلاس اضافه شد."
+                          );
+                          if (ok) setAddMemberTeacherId("");
+                        } finally {
+                          setSavingClassMember(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#0F766E] text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      افزودن دبیر
+                    </button>
                   </div>
-                ))}
+                )}
+
+                <div className="divide-y divide-[#E8EAEF] border border-[#E8EAEF] rounded-xl px-3">
+                  {staff.filter((m) =>
+                    m.assignedClasses.includes(inspectedClass.code)
+                  ).length === 0 ? (
+                    <div className="py-3 text-[#6B7280]">
+                      هنوز دبیری به این کلاس اختصاص داده نشده است.
+                    </div>
+                  ) : (
+                    staff
+                      .filter((m) =>
+                        m.assignedClasses.includes(inspectedClass.code)
+                      )
+                      .map((m) => (
+                        <div
+                          key={m.id}
+                          className="py-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <span className="font-bold">{m.name}</span>
+                            <span className="text-[#6B7280] mr-2">
+                              ({m.roleTitle})
+                            </span>
+                          </div>
+                          {canManageClassMembers && (
+                            <button
+                              type="button"
+                              disabled={savingClassMember}
+                              onClick={async () => {
+                                if (savingClassMember) return;
+                                setSavingClassMember(true);
+                                try {
+                                  await onRosterAction(
+                                    {
+                                      action: "remove_class_member",
+                                      classId: inspectedClass.id,
+                                      memberType: "teacher",
+                                      memberId: m.id,
+                                    },
+                                    `«${m.name}» از کلاس حذف شد.`
+                                  );
+                                } finally {
+                                  setSavingClassMember(false);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              حذف از کلاس
+                            </button>
+                          )}
+                        </div>
+                      ))
+                  )}
+                </div>
+              </div>
+
+              {/* Enrolled Students Section */}
+              <div className="space-y-2.5">
+                <h4 className="font-bold text-[#0F766E] inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4" />
+                  دانش‌آموزان کلاس (
+                  {
+                    students.filter(
+                      (s) =>
+                        s.classCode === inspectedClass.code ||
+                        s.classId === inspectedClass.id
+                    ).length
+                  }
+                  )
+                </h4>
+
+                {canManageClassMembers && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
+                    <select
+                      value={addMemberStudentId}
+                      onChange={(e) => setAddMemberStudentId(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E8EAEF] bg-white font-semibold"
+                    >
+                      <option value="">
+                        انتخاب دانش‌آموز برای افزودن به کلاس...
+                      </option>
+                      {students
+                        .filter(
+                          (s) =>
+                            s.classCode !== inspectedClass.code &&
+                            s.classId !== inspectedClass.id
+                        )
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.classCode})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!addMemberStudentId || savingClassMember}
+                      onClick={async () => {
+                        if (!addMemberStudentId || savingClassMember) return;
+                        setSavingClassMember(true);
+                        try {
+                          const ok = await onRosterAction(
+                            {
+                              action: "add_class_member",
+                              classId: inspectedClass.id,
+                              memberType: "student",
+                              memberId: addMemberStudentId,
+                            },
+                            "دانش‌آموز به کلاس اضافه شد."
+                          );
+                          if (ok) setAddMemberStudentId("");
+                        } finally {
+                          setSavingClassMember(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#0F766E] text-white font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      افزودن دانش‌آموز
+                    </button>
+                  </div>
+                )}
+
+                <div className="divide-y divide-[#E8EAEF] border border-[#E8EAEF] rounded-xl px-3">
+                  {students
+                    .filter(
+                      (s) =>
+                        s.classCode === inspectedClass.code ||
+                        s.classId === inspectedClass.id
+                    )
+                    .map((st, idx) => (
+                      <div
+                        key={st.id}
+                        className="py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <span className="font-bold">
+                            {idx + 1}. {st.name}
+                          </span>
+                          <span className="text-[#6B7280] mr-2 font-mono">
+                            ({st.nationalId})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {canManageStudents && (
+                            <button
+                              onClick={() => {
+                                setInspectedClass(null);
+                                openStudentEditor(st);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#F4F5F7] font-semibold cursor-pointer"
+                            >
+                              ویرایش
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              setInspectedClass(null);
+                              openStudentDossier(st);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-semibold cursor-pointer"
+                          >
+                            پرونده
+                          </button>
+                          {canManageClassMembers && (
+                            <button
+                              type="button"
+                              disabled={savingClassMember}
+                              onClick={async () => {
+                                if (savingClassMember) return;
+                                setSavingClassMember(true);
+                                try {
+                                  await onRosterAction(
+                                    {
+                                      action: "remove_class_member",
+                                      classId: inspectedClass.id,
+                                      memberType: "student",
+                                      memberId: st.id,
+                                    },
+                                    `«${st.name}» از کلاس خارج شد.`
+                                  );
+                                } finally {
+                                  setSavingClassMember(false);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              حذف از کلاس
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1066,8 +1330,9 @@ export function PeopleAndClassesPanel({
         </div>
       )}
 
-      {/* Edit Staff Modal (Admin Only) */}
-      {editingStaff && isAdmin && (
+      {/* Edit Staff Modal */}
+      {editingStaff &&
+        (isAdmin || (canManageTeachers && editingStaff.role === "teacher")) && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveStaffEdit}
@@ -1562,19 +1827,23 @@ export function PeopleAndClassesPanel({
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#E8EAEF]">
-              <button
-                type="button"
-                disabled={savingClassEdit}
-                onClick={() => handleDeleteClass(editingClass)}
-                className={`px-3 py-2 rounded-xl font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                  confirmDeleteClsId === editingClass.id
-                    ? "bg-rose-600 text-white"
-                    : "bg-rose-50 text-rose-600 hover:bg-rose-100"
-                }`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                {confirmDeleteClsId === editingClass.id ? "تایید حذف" : "حذف"}
-              </button>
+              {canDeleteClass ? (
+                <button
+                  type="button"
+                  disabled={savingClassEdit}
+                  onClick={() => handleDeleteClass(editingClass)}
+                  className={`px-3 py-2 rounded-xl font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                    confirmDeleteClsId === editingClass.id
+                      ? "bg-rose-600 text-white"
+                      : "bg-rose-50 text-rose-600 hover:bg-rose-100"
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {confirmDeleteClsId === editingClass.id ? "تایید حذف" : "حذف"}
+                </button>
+              ) : (
+                <span />
+              )}
 
               <div className="flex items-center gap-2">
                 <button
@@ -1584,16 +1853,18 @@ export function PeopleAndClassesPanel({
                 >
                   انصراف
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingClassEdit}
-                  className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  {savingClassEdit && (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  )}
-                  {savingClassEdit ? "در حال بروزرسانی..." : "ذخیره تغییرات"}
-                </button>
+                {canEditClass && (
+                  <button
+                    type="submit"
+                    disabled={savingClassEdit}
+                    className="px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {savingClassEdit && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    {savingClassEdit ? "در حال بروزرسانی..." : "ذخیره تغییرات"}
+                  </button>
+                )}
               </div>
             </div>
           </form>

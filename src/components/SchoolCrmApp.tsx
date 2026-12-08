@@ -24,6 +24,8 @@ import {
   Ghost,
   Megaphone,
   BellRing,
+  Bell,
+  Shield,
   Send,
   Mail,
 } from "lucide-react";
@@ -37,17 +39,27 @@ import {
   STUDENTS,
 } from "@/data/mockData";
 import {
+  DEFAULT_MAINTENANCE_MODE,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
   type BroadcastMessage,
   type DirectLetter,
+  type MaintenanceModeConfig,
   type ScheduleSlot,
   type SchoolClass,
   type SchoolSettings,
   type StaffMember,
   type Student,
 } from "@/types/crm";
-import type { AuditEvent, SessionPayload, UserRole } from "@/lib/security";
+import {
+  DEFAULT_GRANULAR_PERMISSIONS,
+  hasGranularPermission,
+  type AuditEvent,
+  type RolePermissionsConfig,
+  type SessionPayload,
+  type UserRole,
+} from "@/lib/security";
+import type { AnnouncementRecord } from "@/lib/db";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { PeopleAndClassesPanel } from "@/components/PeopleAndClassesPanel";
 import { SchedulePanel } from "@/components/SchedulePanel";
@@ -60,6 +72,8 @@ import { ExtrasAndSecurityPanel } from "@/components/ExtrasAndSecurityPanel";
 import { StudentPortal } from "@/components/StudentPortal";
 import { LoginScreen } from "@/components/LoginScreen";
 import { MonitoringPanel } from "@/components/MonitoringPanel";
+import { MaintenanceBanner } from "@/components/MaintenanceBanner";
+import { RolesAndPermissionsPanel } from "@/components/RolesAndPermissionsPanel";
 
 interface NavItem {
   id: string;
@@ -75,6 +89,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "management", label: "کلاس‌ها و حضور غیاب", icon: Users, roles: ["admin", "deputy", "teacher"] },
   { id: "monitoring", label: "مانیتورینگ زنده", icon: Activity, roles: ["admin", "deputy"] },
   { id: "reports", label: "کارنامه و تنظیمات", icon: Award, roles: ["admin", "deputy"] },
+  { id: "rbac", label: "مدیریت نقش‌ها و دسترسی‌ها", icon: Shield, roles: ["admin"] },
 ];
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -158,6 +173,15 @@ export function SchoolCrmApp() {
   const [assignments, setAssignments] = useState<AssignmentItem[]>(ASSIGNMENTS);
   const [auditLogs, setAuditLogs] = useState<AuditEvent[]>(INITIAL_AUDIT_LOGS);
   const [schoolSettings, setSchoolSettings] = useState<SchoolSettings>(DEFAULT_SCHOOL_SETTINGS);
+  const [rolePermissions, setRolePermissions] = useState<RolePermissionsConfig>(
+    DEFAULT_GRANULAR_PERMISSIONS
+  );
+  const [maintenanceMode, setMaintenanceMode] = useState<MaintenanceModeConfig>(
+    DEFAULT_MAINTENANCE_MODE
+  );
+  const [notificationsList, setNotificationsList] = useState<BroadcastMessage[]>([]);
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
+  const [showNotificationsMenu, setShowNotificationsMenu] = useState(false);
   const [staffPasswords, setStaffPasswords] = useState<Record<string, string>>({});
   const [studentPasswords, setStudentPasswords] = useState<Record<string, string>>({});
   const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
@@ -191,7 +215,7 @@ export function SchoolCrmApp() {
     });
   };
 
-  // Check existing HMAC session cookie
+  // Check existing HMAC session cookie + public maintenance mode status
   useEffect(() => {
     let active = true;
     fetch("/api/auth/session")
@@ -206,6 +230,14 @@ export function SchoolCrmApp() {
       .catch(() => {
         if (active) setAuthChecked(true);
       });
+    fetch("/api/crm/maintenance", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d.ok && d.maintenanceMode) {
+          setMaintenanceMode(d.maintenanceMode as MaintenanceModeConfig);
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -236,6 +268,12 @@ export function SchoolCrmApp() {
     if (Array.isArray(d.auditLogs)) setAuditLogs(d.auditLogs as AuditEvent[]);
     if (d.schoolSettings && typeof d.schoolSettings === "object") {
       setSchoolSettings(d.schoolSettings as SchoolSettings);
+    }
+    if (d.rolePermissions && typeof d.rolePermissions === "object") {
+      setRolePermissions(d.rolePermissions as RolePermissionsConfig);
+    }
+    if (d.maintenanceMode && typeof d.maintenanceMode === "object") {
+      setMaintenanceMode(d.maintenanceMode as MaintenanceModeConfig);
     }
     if (d.staffPasswords && typeof d.staffPasswords === "object") {
       setStaffPasswords(d.staffPasswords as Record<string, string>);
@@ -316,6 +354,10 @@ export function SchoolCrmApp() {
         const arr = JSON.parse(saved) as string[];
         arr.forEach((id) => seenBroadcastIdsRef.current.add(id));
       }
+      const savedRead = localStorage.getItem("schoolcrm_read_notifications");
+      if (savedRead) {
+        setReadNotificationIds(JSON.parse(savedRead) as string[]);
+      }
     } catch {
       // Ignore storage errors
     }
@@ -324,12 +366,43 @@ export function SchoolCrmApp() {
       fetch("/api/crm/broadcast", { cache: "no-store" })
         .then((r) => r.json())
         .then((d) => {
-          if (!active || !d.ok || !Array.isArray(d.broadcasts)) return;
-          const items = d.broadcasts as BroadcastMessage[];
+          if (!active || !d.ok) return;
+          if (d.maintenanceMode && typeof d.maintenanceMode === "object") {
+            setMaintenanceMode(d.maintenanceMode as MaintenanceModeConfig);
+          }
+
+          const broadcastItems = Array.isArray(d.broadcasts)
+            ? (d.broadcasts as BroadcastMessage[])
+            : [];
+          const announcementItems: BroadcastMessage[] = Array.isArray(
+            d.announcements
+          )
+            ? (d.announcements as AnnouncementRecord[]).map((a) => ({
+                id: a.id,
+                title: a.title,
+                body: a.body,
+                senderName: a.author,
+                targetRole:
+                  a.targetClass === "teachers"
+                    ? "staff"
+                    : a.targetClass === "students"
+                    ? "students"
+                    : "all",
+                priority: a.priority === "urgent" ? "urgent" : "normal",
+                createdAt: a.createdAt,
+              }))
+            : [];
+
+          const combined = [...broadcastItems, ...announcementItems].sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          setNotificationsList(combined.slice(0, 25));
+
           const nowMs = Number(d.serverNow || Date.now());
           const fresh: BroadcastMessage[] = [];
 
-          for (const msg of items) {
+          for (const msg of combined) {
             if (seenBroadcastIdsRef.current.has(msg.id)) continue;
             const ageMs = nowMs - new Date(msg.createdAt).getTime();
             // On initial load, only pop up messages sent in the last 90 seconds
@@ -750,6 +823,7 @@ export function SchoolCrmApp() {
     return (
       <LoginScreen
         darkMode={darkMode}
+        maintenanceMode={maintenanceMode}
         onToggleDark={toggleDarkMode}
         onLoginSuccess={(user) => {
           setCurrentUser(user);
@@ -771,6 +845,41 @@ export function SchoolCrmApp() {
   const activeNav = allowedNavItems.find((n) => n.id === activeTab) || allowedNavItems[0];
   const canEditOwnProfile =
     !isGhostActive && (!isStudentMode || schoolSettings.allowStudentNameEdit);
+  const unreadNotificationsCount = notificationsList.filter(
+    (n) => !readNotificationIds.includes(n.id)
+  ).length;
+  const markAllNotificationsRead = () => {
+    const ids = Array.from(
+      new Set([...readNotificationIds, ...notificationsList.map((n) => n.id)])
+    ).slice(-100);
+    setReadNotificationIds(ids);
+    try {
+      localStorage.setItem("schoolcrm_read_notifications", JSON.stringify(ids));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const canCreateClassPerm = hasGranularPermission(
+    currentUser.role,
+    "create_class",
+    rolePermissions
+  );
+  const canAccessClassroomPerm = hasGranularPermission(
+    currentUser.role,
+    "access_classroom",
+    rolePermissions
+  );
+  const canManageAnnouncementsPerm = hasGranularPermission(
+    currentUser.role,
+    "manage_announcements",
+    rolePermissions
+  );
+  const canViewPeopleTab =
+    currentUser.role !== "teacher" ||
+    canCreateClassPerm ||
+    hasGranularPermission(currentUser.role, "manage_class_members", rolePermissions) ||
+    hasGranularPermission(currentUser.role, "manage_teachers", rolePermissions) ||
+    hasGranularPermission(currentUser.role, "manage_students", rolePermissions);
 
   return (
     <div className="min-h-screen flex bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
@@ -875,6 +984,7 @@ export function SchoolCrmApp() {
           !isStudentMode ? "lg:pr-60" : ""
         }`}
       >
+        <MaintenanceBanner maintenanceMode={maintenanceMode} />
         {/* Clean Top Header */}
         <header className="h-20 px-5 sm:px-8 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3">
@@ -973,15 +1083,89 @@ export function SchoolCrmApp() {
                 >
                   <Mail className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => setShowBroadcastModal(true)}
-                  className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#0F766E] cursor-pointer"
-                  title="انتشار پیام فوری (نوتیفیکیشن با صدا برای همه)"
-                >
-                  <Megaphone className="w-4 h-4" />
-                </button>
+                {canManageAnnouncementsPerm && (
+                  <button
+                    onClick={() => setShowBroadcastModal(true)}
+                    className="p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#0F766E] cursor-pointer"
+                    title="انتشار پیام فوری (نوتیفیکیشن با صدا برای همه)"
+                  >
+                    <Megaphone className="w-4 h-4" />
+                  </button>
+                )}
               </>
             )}
+
+            {/* Notification Bell with Unread Badge */}
+            <div className="relative">
+              <button
+                onClick={() => setShowNotificationsMenu((v) => !v)}
+                className="relative p-2.5 rounded-xl bg-white border border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#111827] cursor-pointer"
+                title="اعلان‌ها و اطلاعیه‌ها"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadNotificationsCount > 0 && (
+                  <span className="absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadNotificationsCount > 9 ? "۹+" : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotificationsMenu && (
+                <div className="absolute left-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] card-clean p-4 shadow-xl space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-2.5">
+                    <span className="font-extrabold inline-flex items-center gap-1.5">
+                      <BellRing className="w-3.5 h-3.5 text-[#0F766E]" />
+                      اعلان‌ها ({unreadNotificationsCount} خوانده‌نشده)
+                    </span>
+                    {unreadNotificationsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllNotificationsRead}
+                        className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        خوانده شد
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-72 overflow-y-auto space-y-2">
+                    {notificationsList.length === 0 ? (
+                      <p className="text-[#6B7280] text-center py-4">
+                        اعلانی ثبت نشده است.
+                      </p>
+                    ) : (
+                      notificationsList.slice(0, 12).map((n) => {
+                        const isUnread = !readNotificationIds.includes(n.id);
+                        return (
+                          <div
+                            key={n.id}
+                            className={`p-2.5 rounded-xl border space-y-1 ${
+                              isUnread
+                                ? "bg-[#0F766E]/5 border-[#0F766E]/30"
+                                : "bg-[#F8F9FB] border-[#E8EAEF]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold">{n.title}</span>
+                              {n.priority === "urgent" && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 text-[10px] font-bold">
+                                  فوری
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[#6B7280] leading-relaxed">
+                              {n.body}
+                            </p>
+                            <span className="text-[10px] text-[#9CA3AF] block">
+                              از طرف {n.senderName}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button
               onClick={handleGlobalSync}
@@ -1033,6 +1217,7 @@ export function SchoolCrmApp() {
               hamyarRooms={hamyarRooms}
               exams={ONLINE_EXAMS}
               scheduleSlots={scheduleSlots}
+              canAccessClassroom={canAccessClassroomPerm}
               onAuditLog={(action, details, severity) =>
                 addAuditLog(action, details, severity)
               }
@@ -1046,9 +1231,7 @@ export function SchoolCrmApp() {
                   hamyarRooms={hamyarRooms}
                   exams={ONLINE_EXAMS}
                   authorName={isGhostActive ? "مدیریت سامانه" : currentUser.name}
-                  canManageAnnouncements={
-                    currentUser.role === "admin" || currentUser.role === "deputy"
-                  }
+                  canManageAnnouncements={canManageAnnouncementsPerm}
                   welcomeBanner={schoolSettings.welcomeBanner}
                   onNotify={notifyUpdate}
                   onNavigate={setActiveTab}
@@ -1065,6 +1248,8 @@ export function SchoolCrmApp() {
                   externalUserId={
                     isGhostActive ? "ghost-admin" : currentUser.userId
                   }
+                  canCreateClass={canCreateClassPerm}
+                  canAccessClassroom={canAccessClassroomPerm}
                   onRoomsUpdated={setHamyarRooms}
                 />
               )}
@@ -1091,7 +1276,7 @@ export function SchoolCrmApp() {
                     >
                       حضور و غیاب
                     </button>
-                    {currentUser.role !== "teacher" && (
+                    {canViewPeopleTab && (
                       <button
                         onClick={() => setManagementSubTab("people")}
                         className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
@@ -1136,8 +1321,7 @@ export function SchoolCrmApp() {
                       }
                     />
                   )}
-                  {managementSubTab === "people" &&
-                    currentUser.role !== "teacher" && (
+                  {managementSubTab === "people" && canViewPeopleTab && (
                       <PeopleAndClassesPanel
                         classes={classesList}
                         staff={staff}
@@ -1146,6 +1330,7 @@ export function SchoolCrmApp() {
                         studentPasswords={studentPasswords}
                         currentRole={currentUser.role}
                         currentUserId={currentUser.userId}
+                        rolePermissions={rolePermissions}
                         isGhostMode={isGhostActive}
                         onSendLetterTo={(person) => openLetterModal(person)}
                         onRosterAction={runRosterAction}
@@ -1310,6 +1495,48 @@ export function SchoolCrmApp() {
                     )}
                   </div>
                 )}
+
+              {activeTab === "rbac" && currentUser.role === "admin" && (
+                <RolesAndPermissionsPanel
+                  rolePermissions={rolePermissions}
+                  maintenanceMode={maintenanceMode}
+                  onSavePermissions={async (next) => {
+                    const ok = await runRosterAction(
+                      { action: "update_role_permissions", rolePermissions: next },
+                      "ماتریس نقش‌ها و دسترسی‌ها با موفقیت ذخیره شد."
+                    );
+                    if (ok) setRolePermissions(next);
+                    return ok;
+                  }}
+                  onSaveMaintenance={async (payload) => {
+                    notifyUpdate("updating", "در حال ذخیره وضعیت بروزرسانی...");
+                    try {
+                      const res = await fetch("/api/crm/maintenance", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.ok && data.maintenanceMode) {
+                        setMaintenanceMode(data.maintenanceMode);
+                        notifyUpdate(
+                          "success",
+                          "وضعیت بروزرسانی سراسری با موفقیت اعمال شد."
+                        );
+                        return true;
+                      }
+                      notifyUpdate(
+                        "error",
+                        data.error || "خطا در ذخیره وضعیت بروزرسانی."
+                      );
+                      return false;
+                    } catch {
+                      notifyUpdate("error", "خطا در ارتباط با سرور.");
+                      return false;
+                    }
+                  }}
+                />
+              )}
             </>
           )}
         </main>

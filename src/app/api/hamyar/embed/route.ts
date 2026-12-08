@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { hamyarFetch } from "@/lib/hamyar";
+import { readSchoolDb } from "@/lib/db";
+import { hasDbPermission } from "@/lib/rosterServer";
 import { verifySessionToken } from "@/lib/security";
 
 const embedRequestSchema = z.object({
@@ -23,6 +25,14 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { ok: false, error: "دسترسی غیرمجاز: ورود با کد ملی الزامی است (مهمان مجاز نیست)." },
         { status: 401 }
+      );
+    }
+
+    const db = await readSchoolDb();
+    if (!hasDbPermission(db, session.role, "access_classroom")) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی ورود به کلاس آنلاین برای نقش شما غیرفعال است." },
+        { status: 403 }
       );
     }
 

@@ -11,15 +11,19 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import type { SessionPayload } from "@/lib/security";
+import type { MaintenanceModeConfig } from "@/types/crm";
+import { MaintenanceBanner } from "@/components/MaintenanceBanner";
 
 interface LoginScreenProps {
   darkMode: boolean;
+  maintenanceMode?: MaintenanceModeConfig;
   onToggleDark: () => void;
   onLoginSuccess: (session: SessionPayload) => void;
 }
 
 export function LoginScreen({
   darkMode,
+  maintenanceMode,
   onToggleDark,
   onLoginSuccess,
 }: LoginScreenProps) {
@@ -61,7 +65,9 @@ export function LoginScreen({
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-between p-4 sm:p-8 bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
+    <div className="min-h-screen flex flex-col bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
+      <MaintenanceBanner maintenanceMode={maintenanceMode} />
+      <div className="flex-1 flex flex-col justify-between p-4 sm:p-8">
       <div className="max-w-5xl w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-[#0F766E] text-white flex items-center justify-center">
@@ -155,6 +161,7 @@ export function LoginScreen({
 
       <div className="text-center text-xs text-[#6B7280]">
         SchoolCRM • دسترسی مهمان غیرفعال است
+      </div>
       </div>
     </div>
   );

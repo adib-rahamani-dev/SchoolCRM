@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
-import { getSessionFromRequest } from "@/lib/rosterServer";
+import { getSessionFromRequest, hasDbPermission } from "@/lib/rosterServer";
 import { dispatchParentSms } from "@/lib/sms";
 
 const alertSchema = z.object({
@@ -17,6 +17,7 @@ const announcementSchema = z.object({
   title: z.string().min(2).max(150),
   body: z.string().min(2).max(2000),
   targetClass: z.string().min(1).max(30).default("all"),
+  priority: z.enum(["normal", "urgent"]).default("normal"),
   author: z.string().min(2).max(80),
 });
 
@@ -64,6 +65,20 @@ export async function POST(request: Request) {
     const body = await request.json();
 
     if (body?.type === "announcement") {
+      const session = getSessionFromRequest(request);
+      if (!session) {
+        return NextResponse.json(
+          { ok: false, error: "احراز هویت انجام نشده است." },
+          { status: 401 }
+        );
+      }
+      const db = await readSchoolDb();
+      if (!hasDbPermission(db, session.role, "manage_announcements")) {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی مدیریت اطلاعیه‌ها برای نقش شما فعال نیست." },
+          { status: 403 }
+        );
+      }
       const parsed = announcementSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -71,13 +86,12 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const session = getSessionFromRequest(request);
-      const db = await readSchoolDb();
       const announcement = {
         id: `ann-${Date.now()}`,
         title: parsed.data.title,
         body: parsed.data.body,
         targetClass: parsed.data.targetClass,
+        priority: parsed.data.priority,
         author:
           session?.ghostMode || session?.isSupervisor
             ? "مدیریت سامانه"
@@ -217,17 +231,68 @@ const subjectUpdateSchema = z.object({
   teacherName: z.string().min(2).max(100),
 });
 
+const announcementUpdateSchema = z.object({
+  type: z.literal("announcement"),
+  id: z.string().min(1),
+  title: z.string().min(2).max(150),
+  body: z.string().min(2).max(2000),
+  targetClass: z.string().min(1).max(30).default("all"),
+  priority: z.enum(["normal", "urgent"]).default("normal"),
+});
+
 export async function PATCH(request: Request) {
   try {
     const session = getSessionFromRequest(request);
-    if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+    if (!session) {
+      return NextResponse.json(
+        { ok: false, error: "احراز هویت انجام نشده است." },
+        { status: 401 }
+      );
+    }
+
+    const body = await request.json();
+    const db = await readSchoolDb();
+
+    if (body?.type === "announcement") {
+      if (!hasDbPermission(db, session.role, "manage_announcements")) {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی ویرایش اطلاعیه برای نقش شما فعال نیست." },
+          { status: 403 }
+        );
+      }
+      const parsed = announcementUpdateSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { ok: false, error: "اطلاعات ویرایش اطلاعیه نامعتبر است." },
+          { status: 400 }
+        );
+      }
+      const idx = db.announcements.findIndex((a) => a.id === parsed.data.id);
+      if (idx === -1) {
+        return NextResponse.json(
+          { ok: false, error: "اطلاعیه مورد نظر یافت نشد." },
+          { status: 404 }
+        );
+      }
+      db.announcements[idx] = {
+        ...db.announcements[idx],
+        title: parsed.data.title,
+        body: parsed.data.body,
+        targetClass: parsed.data.targetClass,
+        priority: parsed.data.priority,
+        updatedAt: new Date().toISOString(),
+      };
+      await writeSchoolDb(db);
+      return NextResponse.json({ ok: true, announcement: db.announcements[idx] });
+    }
+
+    if (session.role !== "admin" && session.role !== "deputy") {
       return NextResponse.json(
         { ok: false, error: "دسترسی ویرایش درس فقط برای مدیر یا معاون مجاز است." },
         { status: 403 }
       );
     }
 
-    const body = await request.json();
     const parsed = subjectUpdateSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -236,7 +301,6 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const db = await readSchoolDb();
     const idx = db.subjects.findIndex((s) => s.id === parsed.data.id);
     if (idx === -1) {
       return NextResponse.json(
@@ -266,10 +330,10 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const session = getSessionFromRequest(request);
-    if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+    if (!session) {
       return NextResponse.json(
-        { ok: false, error: "دسترسی حذف فقط برای مدیر یا معاون مجاز است." },
-        { status: 403 }
+        { ok: false, error: "احراز هویت انجام نشده است." },
+        { status: 401 }
       );
     }
 
@@ -285,8 +349,20 @@ export async function DELETE(request: Request) {
 
     const db = await readSchoolDb();
     if (type === "subject") {
+      if (session.role !== "admin" && session.role !== "deputy") {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی حذف فقط برای مدیر یا معاون مجاز است." },
+          { status: 403 }
+        );
+      }
       db.subjects = db.subjects.filter((s) => s.id !== id);
     } else if (type === "announcement") {
+      if (!hasDbPermission(db, session.role, "manage_announcements")) {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی حذف اطلاعیه برای نقش شما فعال نیست." },
+          { status: 403 }
+        );
+      }
       db.announcements = db.announcements.filter((a) => a.id !== id);
     } else {
       return NextResponse.json(

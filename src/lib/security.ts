@@ -92,6 +92,105 @@ export function sanitizeText(input: string): string {
     .trim();
 }
 
+export type PermissionKey =
+  | "create_class"
+  | "edit_class"
+  | "delete_class"
+  | "manage_class_members"
+  | "manage_teachers"
+  | "manage_students"
+  | "manage_announcements"
+  | "manage_maintenance_mode"
+  | "access_classroom";
+
+export type RolePermissionsConfig = Record<UserRole, PermissionKey[]>;
+
+export const PERMISSION_METADATA: {
+  key: PermissionKey;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: "create_class",
+    label: "ایجاد کلاس",
+    description: "امکان ساخت کلاس جدید حضوری یا اتاق کلاس آنلاین",
+  },
+  {
+    key: "edit_class",
+    label: "ویرایش کلاس",
+    description: "امکان ویرایش مشخصات و تنظیمات کلاس‌ها",
+  },
+  {
+    key: "delete_class",
+    label: "حذف کلاس",
+    description: "امکان حذف کلاس از فهرست مدرسه",
+  },
+  {
+    key: "manage_class_members",
+    label: "مدیریت اعضای کلاس",
+    description: "افزودن و حذف دبیر و دانش‌آموز در هر کلاس",
+  },
+  {
+    key: "manage_teachers",
+    label: "مدیریت دبیران و کادر",
+    description: "افزودن، ویرایش، حذف و مدیریت دبیران",
+  },
+  {
+    key: "manage_students",
+    label: "مدیریت دانش‌آموزان",
+    description: "ثبت‌نام، ویرایش، حذف و مدیریت پرونده دانش‌آموزان",
+  },
+  {
+    key: "manage_announcements",
+    label: "مدیریت اطلاعیه‌ها و پیام همگانی",
+    description: "ایجاد، ویرایش، حذف و ارسال نوتیفیکیشن اطلاعیه",
+  },
+  {
+    key: "manage_maintenance_mode",
+    label: "مدیریت حالت آپدیت / بروزرسانی",
+    description: "فعال‌سازی بنر بروزرسانی سراسری و تایمر شمارش معکوس",
+  },
+  {
+    key: "access_classroom",
+    label: "ورود به کلاس آنلاین",
+    description: "دسترسی به محیط کلاس آنلاین و ارتباط صوتی/تصویری",
+  },
+];
+
+export const DEFAULT_GRANULAR_PERMISSIONS: RolePermissionsConfig = {
+  admin: [
+    "create_class",
+    "edit_class",
+    "delete_class",
+    "manage_class_members",
+    "manage_teachers",
+    "manage_students",
+    "manage_announcements",
+    "manage_maintenance_mode",
+    "access_classroom",
+  ],
+  deputy: [
+    "create_class",
+    "edit_class",
+    "delete_class",
+    "manage_class_members",
+    "manage_students",
+    "manage_announcements",
+    "access_classroom",
+  ],
+  teacher: ["access_classroom"],
+  student: ["access_classroom"],
+};
+
+export function hasGranularPermission(
+  role: UserRole,
+  permission: PermissionKey,
+  config?: Partial<RolePermissionsConfig> | null
+): boolean {
+  const list = config?.[role] ?? DEFAULT_GRANULAR_PERMISSIONS[role] ?? [];
+  return list.includes(permission);
+}
+
 export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   admin: [
     "manage_staff",

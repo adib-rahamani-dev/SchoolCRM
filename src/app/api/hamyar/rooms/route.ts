@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { hamyarFetch } from "@/lib/hamyar";
+import { readSchoolDb } from "@/lib/db";
+import { getSessionFromRequest, hasDbPermission } from "@/lib/rosterServer";
 
 const createRoomSchema = z.object({
   title: z.string().min(2).max(120),
@@ -39,6 +41,22 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const session = getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json(
+        { ok: false, error: "احراز هویت انجام نشده است." },
+        { status: 401 }
+      );
+    }
+
+    const db = await readSchoolDb();
+    if (!hasDbPermission(db, session.role, "create_class")) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی ایجاد کلاس برای نقش شما غیرفعال است." },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const parsed = createRoomSchema.safeParse(body);
     if (!parsed.success) {

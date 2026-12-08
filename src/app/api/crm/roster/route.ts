@@ -6,14 +6,17 @@ import {
   cleanPlainText,
   getClientIpFromRequest,
   getSessionFromRequest,
+  hasDbPermission,
   resolveAssignments,
   resolveAuditLogs,
   resolveClassesList,
+  resolveMaintenanceMode,
+  resolveRolePermissions,
   resolveScheduleSlots,
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
-import { signSessionToken } from "@/lib/security";
+import { signSessionToken, type PermissionKey } from "@/lib/security";
 import type {
   AssignmentItem,
   ScheduleSlot,
@@ -21,6 +24,18 @@ import type {
   StaffMember,
   Student,
 } from "@/types/crm";
+
+const permissionKeyEnum = z.enum([
+  "create_class",
+  "edit_class",
+  "delete_class",
+  "manage_class_members",
+  "manage_teachers",
+  "manage_students",
+  "manage_announcements",
+  "manage_maintenance_mode",
+  "access_classroom",
+]);
 
 const staffRoleEnum = z.enum(["admin", "deputy", "teacher"]);
 
@@ -165,6 +180,27 @@ const rosterActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("clear_audit"),
   }),
+  z.object({
+    action: z.literal("update_role_permissions"),
+    rolePermissions: z.object({
+      admin: z.array(permissionKeyEnum),
+      deputy: z.array(permissionKeyEnum),
+      teacher: z.array(permissionKeyEnum),
+      student: z.array(permissionKeyEnum),
+    }),
+  }),
+  z.object({
+    action: z.literal("add_class_member"),
+    classId: z.string().min(1).max(60),
+    memberType: z.enum(["student", "teacher"]),
+    memberId: z.string().min(1).max(60),
+  }),
+  z.object({
+    action: z.literal("remove_class_member"),
+    classId: z.string().min(1).max(60),
+    memberType: z.enum(["student", "teacher"]),
+    memberId: z.string().min(1).max(60),
+  }),
 ]);
 
 const PERIOD_TIME_MAP: Record<1 | 2 | 3 | 4, string> = {
@@ -224,6 +260,8 @@ export async function GET(request: Request) {
       scheduleSlots,
       assignments,
       schoolSettings: db.schoolSettings,
+      rolePermissions: resolveRolePermissions(db),
+      maintenanceMode: resolveMaintenanceMode(db),
       student: me || null,
     });
   }
@@ -246,6 +284,8 @@ export async function GET(request: Request) {
     assignments,
     auditLogs: resolveAuditLogs(db),
     schoolSettings: db.schoolSettings,
+    rolePermissions: resolveRolePermissions(db),
+    maintenanceMode: resolveMaintenanceMode(db),
     staffPasswords,
     studentPasswords,
   });
@@ -277,17 +317,11 @@ export async function POST(request: Request) {
     const isAdminOrDeputy =
       session.role === "admin" || session.role === "deputy";
 
-    // Permission checks
+    // Granular RBAC Permission checks
     if (
-      [
-        "create_staff",
-        "update_staff",
-        "delete_staff",
-        "reset_staff_password",
-        "set_staff_password",
-        "update_settings",
-        "clear_audit",
-      ].includes(data.action) &&
+      ["update_settings", "clear_audit", "update_role_permissions"].includes(
+        data.action
+      ) &&
       !isAdmin
     ) {
       return NextResponse.json(
@@ -298,17 +332,97 @@ export async function POST(request: Request) {
 
     if (
       [
+        "create_staff",
+        "update_staff",
+        "delete_staff",
+        "reset_staff_password",
+        "set_staff_password",
+      ].includes(data.action)
+    ) {
+      if (!isAdmin) {
+        if (!hasDbPermission(db, session.role, "manage_teachers")) {
+          return NextResponse.json(
+            { ok: false, error: "دسترسی مدیریت دبیران برای نقش شما فعال نیست." },
+            { status: 403 }
+          );
+        }
+        // Non-admin with manage_teachers may only manage teachers, never admin/deputy
+        if (data.action === "create_staff" && data.role !== "teacher") {
+          return NextResponse.json(
+            { ok: false, error: "شما فقط مجاز به مدیریت دبیران هستید." },
+            { status: 403 }
+          );
+        }
+        if ("id" in data) {
+          const targetStaff = resolveStaffList(db).find((s) => s.id === data.id);
+          if (targetStaff && targetStaff.role !== "teacher") {
+            return NextResponse.json(
+              { ok: false, error: "شما فقط مجاز به مدیریت دبیران هستید." },
+              { status: 403 }
+            );
+          }
+        }
+      }
+    }
+
+    if (
+      [
         "create_student",
         "update_student",
         "delete_student",
         "reset_student_password",
         "set_student_password",
-        "create_class",
-        "update_class",
-        "delete_class",
-        "upsert_slot",
-        "delete_slot",
       ].includes(data.action) &&
+      !hasDbPermission(db, session.role, "manage_students")
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی مدیریت دانش‌آموزان برای نقش شما فعال نیست." },
+        { status: 403 }
+      );
+    }
+
+    if (
+      data.action === "create_class" &&
+      !hasDbPermission(db, session.role, "create_class")
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی ایجاد کلاس برای نقش شما غیرفعال است." },
+        { status: 403 }
+      );
+    }
+
+    if (
+      data.action === "update_class" &&
+      !hasDbPermission(db, session.role, "edit_class")
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی ویرایش کلاس برای نقش شما غیرفعال است." },
+        { status: 403 }
+      );
+    }
+
+    if (
+      data.action === "delete_class" &&
+      !hasDbPermission(db, session.role, "delete_class")
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی حذف کلاس برای نقش شما غیرفعال است." },
+        { status: 403 }
+      );
+    }
+
+    if (
+      ["add_class_member", "remove_class_member"].includes(data.action) &&
+      !hasDbPermission(db, session.role, "manage_class_members")
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی مدیریت اعضای کلاس برای نقش شما فعال نیست." },
+        { status: 403 }
+      );
+    }
+
+    if (
+      ["upsert_slot", "delete_slot"].includes(data.action) &&
       !isAdminOrDeputy
     ) {
       return NextResponse.json(
@@ -874,6 +988,154 @@ export async function POST(request: Request) {
         db.auditLogs = [];
         break;
       }
+
+      case "update_role_permissions": {
+        db.rolePermissions = {
+          admin: Array.from(new Set(data.rolePermissions.admin)) as PermissionKey[],
+          deputy: Array.from(new Set(data.rolePermissions.deputy)) as PermissionKey[],
+          teacher: Array.from(new Set(data.rolePermissions.teacher)) as PermissionKey[],
+          student: Array.from(new Set(data.rolePermissions.student)) as PermissionKey[],
+        };
+        appendDbAuditLog(
+          db,
+          session,
+          "بروزرسانی ماتریس نقش‌ها و دسترسی‌ها",
+          "تنظیمات دسترسی نقش‌های کاربری توسط مدیر کل بروزرسانی شد.",
+          "warning",
+          ip
+        );
+        break;
+      }
+
+      case "add_class_member": {
+        const cls = resolveClassesList(db).find((c) => c.id === data.classId);
+        if (!cls) {
+          return NextResponse.json(
+            { ok: false, error: "کلاس مورد نظر یافت نشد." },
+            { status: 404 }
+          );
+        }
+        if (data.memberType === "student") {
+          const target = resolveStudentsList(db).find(
+            (s) => s.id === data.memberId
+          );
+          if (!target) {
+            return NextResponse.json(
+              { ok: false, error: "دانش‌آموز یافت نشد." },
+              { status: 404 }
+            );
+          }
+          const prev = db.studentOverrides[data.memberId] || {};
+          db.studentOverrides[data.memberId] = {
+            ...prev,
+            classId: cls.id,
+            classCode: cls.code,
+            className: cls.title,
+            grade: cls.grade,
+          };
+          appendDbAuditLog(
+            db,
+            session,
+            "افزودن دانش‌آموز به کلاس",
+            `«${target.name}» به کلاس ${cls.code} اضافه شد.`,
+            "info",
+            ip
+          );
+        } else {
+          const target = resolveStaffList(db).find(
+            (m) => m.id === data.memberId
+          );
+          if (!target) {
+            return NextResponse.json(
+              { ok: false, error: "دبیر یافت نشد." },
+              { status: 404 }
+            );
+          }
+          const currentClasses = target.assignedClasses.filter(
+            (c) => c !== "همه"
+          );
+          const updatedClasses = currentClasses.includes(cls.code)
+            ? currentClasses
+            : [...currentClasses, cls.code];
+          const prev = db.staffOverrides[data.memberId] || {};
+          db.staffOverrides[data.memberId] = {
+            ...prev,
+            assignedClasses: updatedClasses,
+          };
+          appendDbAuditLog(
+            db,
+            session,
+            "افزودن دبیر به کلاس",
+            `«${target.name}» به کلاس ${cls.code} اختصاص داده شد.`,
+            "info",
+            ip
+          );
+        }
+        break;
+      }
+
+      case "remove_class_member": {
+        const cls = resolveClassesList(db).find((c) => c.id === data.classId);
+        if (!cls) {
+          return NextResponse.json(
+            { ok: false, error: "کلاس مورد نظر یافت نشد." },
+            { status: 404 }
+          );
+        }
+        if (data.memberType === "student") {
+          const target = resolveStudentsList(db).find(
+            (s) => s.id === data.memberId
+          );
+          if (!target) {
+            return NextResponse.json(
+              { ok: false, error: "دانش‌آموز یافت نشد." },
+              { status: 404 }
+            );
+          }
+          const prev = db.studentOverrides[data.memberId] || {};
+          db.studentOverrides[data.memberId] = {
+            ...prev,
+            classId: "unassigned",
+            classCode: "بدون کلاس",
+            className: "بدون کلاس",
+          };
+          appendDbAuditLog(
+            db,
+            session,
+            "حذف دانش‌آموز از کلاس",
+            `«${target.name}» از کلاس ${cls.code} خارج شد.`,
+            "warning",
+            ip
+          );
+        } else {
+          const target = resolveStaffList(db).find(
+            (m) => m.id === data.memberId
+          );
+          if (!target) {
+            return NextResponse.json(
+              { ok: false, error: "دبیر یافت نشد." },
+              { status: 404 }
+            );
+          }
+          const updatedClasses = target.assignedClasses.filter(
+            (c) => c !== cls.code
+          );
+          const prev = db.staffOverrides[data.memberId] || {};
+          db.staffOverrides[data.memberId] = {
+            ...prev,
+            assignedClasses: updatedClasses,
+          };
+          appendDbAuditLog(
+            db,
+            session,
+            "حذف دبیر از کلاس",
+            `«${target.name}» از کلاس ${cls.code} حذف شد.`,
+            "warning",
+            ip
+          );
+        }
+        break;
+      }
     }
 
     await writeSchoolDb(db);
@@ -896,6 +1158,8 @@ export async function POST(request: Request) {
       assignments: resolveAssignments(db),
       auditLogs: resolveAuditLogs(db),
       schoolSettings: db.schoolSettings,
+      rolePermissions: resolveRolePermissions(db),
+      maintenanceMode: resolveMaintenanceMode(db),
       staffPasswords,
       studentPasswords,
       updatedSession: updatedSelfSession,

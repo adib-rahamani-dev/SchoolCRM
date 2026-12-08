@@ -8,16 +8,23 @@ import {
 } from "@/data/mockData";
 import type { SchoolDbData } from "@/lib/db";
 import {
+  DEFAULT_GRANULAR_PERMISSIONS,
+  hasGranularPermission,
   verifySessionToken,
   type AuditEvent,
+  type PermissionKey,
+  type RolePermissionsConfig,
   type SessionPayload,
+  type UserRole,
 } from "@/lib/security";
-import type {
-  AssignmentItem,
-  ScheduleSlot,
-  SchoolClass,
-  StaffMember,
-  Student,
+import {
+  DEFAULT_MAINTENANCE_MODE,
+  type AssignmentItem,
+  type MaintenanceModeConfig,
+  type ScheduleSlot,
+  type SchoolClass,
+  type StaffMember,
+  type Student,
 } from "@/types/crm";
 
 export function getSessionFromRequest(request: Request): SessionPayload | null {
@@ -80,6 +87,30 @@ export function resolveAssignments(db: SchoolDbData): AssignmentItem[] {
 
 export function resolveAuditLogs(db: SchoolDbData): AuditEvent[] {
   return db.auditLogs ?? INITIAL_AUDIT_LOGS;
+}
+
+export function resolveRolePermissions(db: SchoolDbData): RolePermissionsConfig {
+  return {
+    admin: db.rolePermissions?.admin ?? DEFAULT_GRANULAR_PERMISSIONS.admin,
+    deputy: db.rolePermissions?.deputy ?? DEFAULT_GRANULAR_PERMISSIONS.deputy,
+    teacher: db.rolePermissions?.teacher ?? DEFAULT_GRANULAR_PERMISSIONS.teacher,
+    student: db.rolePermissions?.student ?? DEFAULT_GRANULAR_PERMISSIONS.student,
+  };
+}
+
+export function hasDbPermission(
+  db: SchoolDbData,
+  role: UserRole,
+  permission: PermissionKey
+): boolean {
+  return hasGranularPermission(role, permission, resolveRolePermissions(db));
+}
+
+export function resolveMaintenanceMode(db: SchoolDbData): MaintenanceModeConfig {
+  return {
+    ...DEFAULT_MAINTENANCE_MODE,
+    ...(db.maintenanceMode || {}),
+  };
 }
 
 export function appendDbAuditLog(

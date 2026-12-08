@@ -29,6 +29,7 @@ interface StudentPortalProps {
   hamyarRooms: HamyarRoom[];
   exams: OnlineExam[];
   scheduleSlots: ScheduleSlot[];
+  canAccessClassroom?: boolean;
   onAuditLog: (
     action: string,
     details: string,
@@ -41,6 +42,7 @@ export function StudentPortal({
   hamyarRooms,
   exams,
   scheduleSlots,
+  canAccessClassroom = true,
   onAuditLog,
 }: StudentPortalProps) {
   const [view, setView] = useState<
@@ -76,6 +78,7 @@ export function StudentPortal({
             (storeData.announcements || []).filter(
               (a: AnnouncementRecord) =>
                 a.targetClass === "all" ||
+                a.targetClass === "students" ||
                 a.targetClass.toLowerCase() === student.classCode.toLowerCase()
             )
           );
@@ -294,6 +297,8 @@ export function StudentPortal({
           studentClassCode={student.classCode}
           participantName={student.name}
           externalUserId={student.id}
+          canCreateClass={false}
+          canAccessClassroom={canAccessClassroom}
         />
       )}
 
