@@ -179,6 +179,106 @@ export function computeLateMinutes(
   return diff;
 }
 
+/** Converts YYYY-MM-DD and HH:MM in Asia/Tehran (+03:30) to epoch ms */
+export function tehranDateHmToMs(tehranDate: string, hm: string): number {
+  const [hRaw = "00", mRaw = "00"] = hm.split(":");
+  const hh = hRaw.padStart(2, "0");
+  const mm = mRaw.padStart(2, "0");
+  const ms = new Date(`${tehranDate}T${hh}:${mm}:00+03:30`).getTime();
+  return Number.isNaN(ms) ? Date.now() : ms;
+}
+
+export interface PeriodSessionSummary {
+  period: PeriodNumber;
+  joinedAt: string;
+  leftAt: string | null;
+  activeSeconds: number;
+  activeMinutes: number;
+  lateMinutes: number;
+}
+
+/**
+ * Maps a participant's Hamyar sessions for a given Tehran date onto each
+ * overlapping class period, computing join time, active seconds/minutes, and tardiness.
+ */
+export function mapSessionsToTehranPeriods(
+  sessions: Array<{
+    joinedAt: string;
+    leftAt: string | null;
+    durationSeconds?: number;
+  }>,
+  tehranDate: string,
+  configs?: PeriodScheduleConfig[] | null,
+  nowMs = Date.now()
+): PeriodSessionSummary[] {
+  if (!Array.isArray(sessions) || sessions.length === 0) return [];
+  const periods = buildClassPeriods(configs);
+  const results: PeriodSessionSummary[] = [];
+
+  for (const period of periods) {
+    const pStartMs = tehranDateHmToMs(tehranDate, period.startTime);
+    const pEndMs = tehranDateHmToMs(tehranDate, period.endTime);
+
+    let totalOverlapSec = 0;
+    let earliestJoinMs: number | null = null;
+    let latestLeaveMs: number | null = null;
+    let hasOngoingInPeriod = false;
+
+    for (const s of sessions) {
+      const sStartMs = new Date(s.joinedAt).getTime();
+      if (Number.isNaN(sStartMs)) continue;
+
+      let sEndMs: number;
+      if (s.leftAt) {
+        const parsedLeft = new Date(s.leftAt).getTime();
+        sEndMs = Number.isNaN(parsedLeft) ? nowMs : parsedLeft;
+      } else if (typeof s.durationSeconds === "number" && s.durationSeconds > 0 && nowMs - sStartMs > s.durationSeconds * 1000 + 60_000) {
+        sEndMs = sStartMs + s.durationSeconds * 1000;
+      } else {
+        sEndMs = nowMs;
+        hasOngoingInPeriod = true;
+      }
+
+      const overlapStart = Math.max(sStartMs, pStartMs);
+      const overlapEnd = Math.min(sEndMs, pEndMs);
+      if (overlapEnd <= overlapStart) continue;
+
+      totalOverlapSec += Math.max(1, Math.round((overlapEnd - overlapStart) / 1000));
+      if (earliestJoinMs === null || sStartMs < earliestJoinMs) {
+        earliestJoinMs = sStartMs;
+      }
+      if (!s.leftAt) {
+        hasOngoingInPeriod = true;
+      } else if (latestLeaveMs === null || sEndMs > latestLeaveMs) {
+        latestLeaveMs = sEndMs;
+      }
+    }
+
+    if (earliestJoinMs !== null && totalOverlapSec > 0) {
+      const effectiveJoinMs = Math.max(earliestJoinMs, pStartMs);
+      const diffMins = Math.max(0, Math.round((earliestJoinMs - pStartMs) / 60_000));
+      const lateMinutes = diffMins > period.graceMinutes ? diffMins : 0;
+
+      results.push({
+        period: period.id,
+        joinedAt: new Date(
+          earliestJoinMs < pStartMs ? earliestJoinMs : effectiveJoinMs
+        ).toISOString(),
+        leftAt: hasOngoingInPeriod
+          ? null
+          : latestLeaveMs
+          ? new Date(Math.min(latestLeaveMs, pEndMs)).toISOString()
+          : null,
+        activeSeconds: totalOverlapSec,
+        activeMinutes: Math.max(1, Math.round(totalOverlapSec / 60)),
+        lateMinutes,
+      });
+    }
+  }
+
+  return results;
+}
+
 export type ConnectionHealthState = "stable" | "unstable" | "disconnected";
 
 export interface ConnectionBadgeInfo {
@@ -194,9 +294,36 @@ export function getConnectionBadge(
     pingMs?: number;
     online?: boolean;
     status?: string;
+    connectionState?: "connected" | "unstable" | "disconnected" | string;
     nowMs?: number;
   }
 ): ConnectionBadgeInfo {
+  if (opts?.connectionState === "connected") {
+    return {
+      state: "stable",
+      label: "متصل",
+      badgeClass:
+        "bg-emerald-500/10 text-emerald-700 border border-emerald-500/20",
+      dotClass: "bg-emerald-500 animate-pulse",
+    };
+  }
+  if (opts?.connectionState === "unstable") {
+    return {
+      state: "unstable",
+      label: "ناپایدار",
+      badgeClass: "bg-amber-500/10 text-amber-600 border border-amber-500/20",
+      dotClass: "bg-amber-500 animate-pulse",
+    };
+  }
+  if (opts?.connectionState === "disconnected") {
+    return {
+      state: "disconnected",
+      label: "قطع اتصال",
+      badgeClass: "bg-rose-500/10 text-rose-600 border border-rose-500/20",
+      dotClass: "bg-rose-500",
+    };
+  }
+
   const now = opts?.nowMs ?? Date.now();
   const lastMs = lastSeenAt ? new Date(lastSeenAt).getTime() : 0;
   const ageMs = lastMs > 0 ? Math.max(0, now - lastMs) : Infinity;
@@ -217,7 +344,7 @@ export function getConnectionBadge(
   if (ageMs > 20_000 || (opts?.pingMs !== undefined && opts.pingMs > 800)) {
     return {
       state: "unstable",
-      label: "اتصال ناپایدار / در حال اتصال مجدد",
+      label: "ناپایدار",
       badgeClass: "bg-amber-500/10 text-amber-600 border border-amber-500/20",
       dotClass: "bg-amber-500 animate-pulse",
     };
@@ -225,7 +352,7 @@ export function getConnectionBadge(
 
   return {
     state: "stable",
-    label: "متصل (پایدار)",
+    label: "متصل",
     badgeClass:
       "bg-emerald-500/10 text-emerald-700 border border-emerald-500/20",
     dotClass: "bg-emerald-500 animate-pulse",

@@ -7,7 +7,9 @@ import {
   getSessionFromRequest,
   getUserAgentFromRequest,
 } from "@/lib/rosterServer";
+import { fetchHamyarAttendance } from "@/lib/hamyar";
 import {
+  mapHamyarAttendanceToLiveRecords,
   normalizeAndEnrichLiveRecords,
   readLiveAttendanceRecords,
   resolveParticipantIdentity,
@@ -44,24 +46,46 @@ export async function GET(request: Request) {
   const dateFilter = searchParams.get("date"); // YYYY-MM-DD Tehran
   const periodFilter = searchParams.get("period"); // 1..4
   const classCodeFilter = searchParams.get("classCode");
+  const targetDate = dateFilter || getTehranDateKey();
 
-  const [db, rawRecords] = await Promise.all([
+  const [db, rawLocalRecords, hamyarRes] = await Promise.all([
     readSchoolDb(),
     readLiveAttendanceRecords(),
+    fetchHamyarAttendance({ date: targetDate, roomId }),
   ]);
 
-  const { enriched, mutated } = normalizeAndEnrichLiveRecords(rawRecords, db);
+  const { enriched: localEnriched, mutated } = normalizeAndEnrichLiveRecords(
+    rawLocalRecords,
+    db
+  );
   if (mutated) {
-    await writeLiveAttendanceRecords(enriched).catch(() => {});
+    await writeLiveAttendanceRecords(localEnriched).catch(() => {});
   }
 
-  let filtered = enriched;
-  if (roomId) {
-    filtered = filtered.filter((r) => r.roomId === roomId);
+  let filtered: LiveAttendanceRecord[];
+  let source: "hamyar" | "local_fallback" = "local_fallback";
+  let stale = false;
+
+  if (hamyarRes.ok && hamyarRes.data) {
+    source = "hamyar";
+    stale = hamyarRes.stale;
+    filtered = mapHamyarAttendanceToLiveRecords(
+      hamyarRes.data.items,
+      localEnriched,
+      db,
+      targetDate
+    );
+  } else {
+    stale = true;
+    filtered = localEnriched.filter((r) => !r.participantId.startsWith("ghost-"));
+    if (roomId) {
+      filtered = filtered.filter((r) => r.roomId === roomId);
+    }
+    if (dateFilter) {
+      filtered = filtered.filter((r) => r.tehranDate === dateFilter);
+    }
   }
-  if (dateFilter) {
-    filtered = filtered.filter((r) => r.tehranDate === dateFilter);
-  }
+
   if (periodFilter && ["1", "2", "3", "4"].includes(periodFilter)) {
     const pNum = Number(periodFilter);
     filtered = filtered.filter((r) => r.period === pNum);
@@ -78,8 +102,10 @@ export async function GET(request: Request) {
   return NextResponse.json({
     ok: true,
     records: filtered.slice(0, 300),
+    source,
+    stale,
     serverNow: Date.now(),
-    tehranDate: getTehranDateKey(),
+    tehranDate: targetDate,
     activePeriod:
       detectTehranPeriod(null, db.schoolSettings.periodSchedules)?.id ?? null,
     periodSchedules: db.schoolSettings.periodSchedules,

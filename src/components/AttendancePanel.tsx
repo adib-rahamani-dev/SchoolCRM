@@ -102,47 +102,62 @@ export function AttendancePanel({
   const [parentAlerts, setParentAlerts] = useState<ParentAlertRecord[]>([]);
   const [alertNotice, setAlertNotice] = useState<string | null>(null);
 
-  const loadLiveRecords = useCallback(async (silent = false) => {
-    if (!silent) setLoadingLogs(true);
-    try {
-      const [liveRes, sheetsRes] = await Promise.all([
-        fetch("/api/attendance/live", { cache: "no-store" }),
-        fetch("/api/attendance", { cache: "no-store" }),
-      ]);
-      const data = await liveRes.json();
-      if (liveRes.ok && data.ok && Array.isArray(data.records)) {
-        setLiveRecords(data.records);
-        setSyncWarning(null);
-      } else {
-        setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
-      }
-      if (sheetsRes.ok) {
-        const sData = await sheetsRes.json();
-        if (sData.ok && Array.isArray(sData.sheets)) {
-          setSavedSheets(sData.sheets);
+  const loadLiveRecords = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingLogs(true);
+      try {
+        const qDate = encodeURIComponent(selectedDate);
+        const [liveRes, sheetsRes] = await Promise.all([
+          fetch(`/api/attendance/live?date=${qDate}`, { cache: "no-store" }),
+          fetch(`/api/attendance?date=${qDate}`, { cache: "no-store" }),
+        ]);
+        const data = await liveRes.json();
+        if (liveRes.ok && data.ok && Array.isArray(data.records)) {
+          setLiveRecords(data.records);
+          setSyncWarning(
+            data.stale
+              ? "نمایش آخرین داده معتبر همیار (ارتباط لحظه‌ای ناپایدار)"
+              : null
+          );
+        } else {
+          setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
         }
+        if (sheetsRes.ok) {
+          const sData = await sheetsRes.json();
+          if (sData.ok && Array.isArray(sData.sheets)) {
+            setSavedSheets(sData.sheets);
+          }
+        }
+      } catch {
+        setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
+      } finally {
+        if (!silent) setLoadingLogs(false);
       }
-    } catch {
-      setSyncWarning("خطای موقت در همگام‌سازی — نمایش آخرین وضعیت معتبر");
-    } finally {
-      if (!silent) setLoadingLogs(false);
-    }
-  }, []);
+    },
+    [selectedDate]
+  );
 
   useEffect(() => {
     let active = true;
+    const qDate = encodeURIComponent(selectedDate);
     Promise.all([
-      fetch("/api/attendance/live", { cache: "no-store" }).then((r) =>
+      fetch(`/api/attendance/live?date=${qDate}`, { cache: "no-store" }).then(
+        (r) => r.json()
+      ),
+      fetch(`/api/attendance?date=${qDate}`, { cache: "no-store" }).then((r) =>
         r.json()
       ),
-      fetch("/api/attendance", { cache: "no-store" }).then((r) => r.json()),
       fetch("/api/crm/store", { cache: "no-store" }).then((r) => r.json()),
     ])
       .then(([attData, sheetData, storeData]) => {
         if (!active) return;
         if (attData.ok && Array.isArray(attData.records)) {
           setLiveRecords(attData.records);
-          setSyncWarning(null);
+          setSyncWarning(
+            attData.stale
+              ? "نمایش آخرین داده معتبر همیار (ارتباط لحظه‌ای ناپایدار)"
+              : null
+          );
         }
         if (sheetData.ok && Array.isArray(sheetData.sheets)) {
           setSavedSheets(sheetData.sheets);
@@ -162,7 +177,7 @@ export function AttendancePanel({
       active = false;
       clearInterval(timer);
     };
-  }, [loadLiveRecords]);
+  }, [loadLiveRecords, selectedDate]);
 
   const selectedClassObj = useMemo(
     () => classes.find((c) => c.code === selectedClassCode) || null,
@@ -369,9 +384,11 @@ export function AttendancePanel({
   };
 
   const formatDurationFa = (seconds: number, status: string) => {
-    if (status === "in_class") return "در حال حضور...";
     const m = Math.floor(seconds / 60);
     const s = seconds % 60;
+    if (status === "in_class") {
+      return m > 0 ? `${m} دقیقه (در حال حضور)` : "در حال حضور...";
+    }
     if (m === 0) return `${s} ثانیه`;
     return `${m} دقیقه و ${s} ثانیه`;
   };
@@ -911,6 +928,11 @@ export function AttendancePanel({
                               ? "قطع ارتباط"
                               : "در کلاس"}
                           </div>
+                          {(rec.disconnectCount ?? 0) > 0 && (
+                            <div className="text-[10px] font-sans text-rose-600 font-semibold mt-0.5">
+                              {rec.disconnectCount} بار قطع اتصال
+                            </div>
+                          )}
                           {rec.connectionEvents &&
                             rec.connectionEvents.length > 0 && (
                               <div className="text-[10px] font-sans text-[#6B7280] mt-0.5">
@@ -951,6 +973,7 @@ export function AttendancePanel({
                                     pingMs: rec.rttMs ?? rec.pingMs,
                                     online: rec.online,
                                     status: rec.status,
+                                    connectionState: rec.connectionState,
                                   }
                                 );
                                 return (
@@ -964,6 +987,29 @@ export function AttendancePanel({
                                   </span>
                                 );
                               })()}
+                            {(() => {
+                              const overrideEntry = classSavedSheets
+                                .find(
+                                  (sh) =>
+                                    sh.sessionDate === selectedDate &&
+                                    (rec.period ? sh.period === rec.period : true)
+                                )
+                                ?.records.find(
+                                  (r) => r.studentId === rec.participantId
+                                );
+                              if (!overrideEntry) return null;
+                              const labelMap: Record<AttendanceStatus, string> = {
+                                present: "ثبت دستی: حاضر",
+                                late: "ثبت دستی: تأخیر",
+                                absent_excused: "ثبت دستی: غایب موجه",
+                                absent_unexcused: "ثبت دستی: غایب",
+                              };
+                              return (
+                                <span className="px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-700 text-[10px] font-bold">
+                                  {labelMap[overrideEntry.status]}
+                                </span>
+                              );
+                            })()}
                             <span
                               className={`px-2.5 py-1 rounded-full font-semibold ${
                                 rec.status === "in_class"

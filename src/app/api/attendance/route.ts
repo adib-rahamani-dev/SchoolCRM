@@ -13,8 +13,12 @@ import {
   resolveStudentsList,
 } from "@/lib/rosterServer";
 import { attendanceSubmissionSchema } from "@/lib/security";
+import { fetchHamyarAttendance } from "@/lib/hamyar";
 import {
+  mapHamyarAttendanceToLiveRecords,
+  normalizeAndEnrichLiveRecords,
   readLiveAttendanceRecords,
+  resolveParticipantIdentity,
   writeLiveAttendanceRecords,
 } from "@/lib/liveAttendanceServer";
 import {
@@ -50,8 +54,29 @@ export async function GET(request: Request) {
   const classCode = url.searchParams.get("classCode");
   const dateFilter = url.searchParams.get("date");
   const periodFilter = url.searchParams.get("period");
+  const roomId = url.searchParams.get("roomId");
+  const targetDate = dateFilter || getTehranDateKey();
 
-  const db = await readSchoolDb();
+  const [db, rawLocalRecords, hamyarRes] = await Promise.all([
+    readSchoolDb(),
+    readLiveAttendanceRecords(),
+    fetchHamyarAttendance({ date: targetDate, roomId }),
+  ]);
+
+  const { enriched: localEnriched } = normalizeAndEnrichLiveRecords(
+    rawLocalRecords,
+    db
+  );
+
+  let hamyarAttendance = hamyarRes.ok && hamyarRes.data
+    ? mapHamyarAttendanceToLiveRecords(
+        hamyarRes.data.items,
+        localEnriched,
+        db,
+        targetDate
+      )
+    : [];
+
   let sheets = db.manualAttendanceSheets || [];
 
   if (session.role === "student") {
@@ -62,6 +87,9 @@ export async function GET(request: Request) {
         records: s.records.filter((r) => r.studentId === session.userId),
       }))
       .filter((s) => s.records.length > 0);
+    hamyarAttendance = hamyarAttendance.filter(
+      (r) => r.participantId === session.userId
+    );
   } else if (session.role === "teacher") {
     const me = resolveStaffList(db).find((s) => s.id === session.userId);
     const allowed = new Set(
@@ -70,23 +98,35 @@ export async function GET(request: Request) {
       )
     );
     sheets = sheets.filter((s) => allowed.has(s.classCode.toLowerCase()));
+    hamyarAttendance = hamyarAttendance.filter(
+      (r) => !r.classCode || allowed.has(r.classCode.toLowerCase())
+    );
   }
 
   if (classCode) {
-    sheets = sheets.filter(
-      (s) => s.classCode.toLowerCase() === classCode.toLowerCase()
+    const lower = classCode.toLowerCase();
+    sheets = sheets.filter((s) => s.classCode.toLowerCase() === lower);
+    hamyarAttendance = hamyarAttendance.filter(
+      (r) =>
+        r.classCode?.toLowerCase() === lower ||
+        r.roomTitle.toLowerCase().includes(lower)
     );
   }
   if (dateFilter) {
     sheets = sheets.filter((s) => s.sessionDate === dateFilter);
   }
   if (periodFilter && ["1", "2", "3", "4"].includes(periodFilter)) {
-    sheets = sheets.filter((s) => s.period === Number(periodFilter));
+    const pNum = Number(periodFilter);
+    sheets = sheets.filter((s) => s.period === pNum);
+    hamyarAttendance = hamyarAttendance.filter((r) => r.period === pNum);
   }
 
   return NextResponse.json({
     ok: true,
     sheets: sheets.slice(0, 200),
+    hamyarAttendance: hamyarAttendance.slice(0, 300),
+    tehranDate: targetDate,
+    stale: hamyarRes.stale,
     periodSchedules: db.schoolSettings.periodSchedules,
   });
 }
@@ -130,20 +170,10 @@ export async function POST(request: Request) {
           ? r.id === parsed.data.recordId
           : r.roomId === parsed.data.roomId &&
             r.participantId === parsed.data.participantId &&
+            (r.tehranDate || getTehranDateKey(r.enteredAt)) === tehranDate &&
             r.status !== "completed"
       );
 
-      if (idx === -1) {
-        return NextResponse.json({
-          ok: true,
-          recorded: false,
-          tehranTime: getTehranTimeString(nowIso),
-          tehranDate,
-          period,
-        });
-      }
-
-      const target = records[idx];
       const verification = {
         id: `ver-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         period,
@@ -152,14 +182,55 @@ export async function POST(request: Request) {
         tehranTime: getTehranTimeString(nowIso),
       };
 
-      records[idx] = {
-        ...target,
-        lastSeenAt:
-          parsed.data.status === "confirmed" ? nowIso : target.lastSeenAt,
-        verifications: [...(target.verifications || []), verification].slice(-40),
-      };
+      let targetName = session.name;
+      let targetRoomTitle = parsed.data.roomId;
+      let updatedRecord;
 
-      await writeLiveAttendanceRecords(records);
+      if (idx === -1) {
+        const identity = resolveParticipantIdentity(
+          db,
+          parsed.data.participantId,
+          session.name,
+          session.role,
+          parsed.data.roomId
+        );
+        targetName = identity.name;
+        const created = {
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          roomId: parsed.data.roomId,
+          roomTitle: targetRoomTitle,
+          classCode: identity.classCode,
+          participantId: identity.resolvedId,
+          participantName: identity.name,
+          role: identity.role,
+          roleLabel: identity.roleLabel,
+          enteredAt: nowIso,
+          lastSeenAt: nowIso,
+          exitedAt: null,
+          durationSeconds: 0,
+          lateMinutes: 0,
+          status: "in_class" as const,
+          online: true,
+          tehranDate,
+          period,
+          verifications: [verification],
+        };
+        records.unshift(created);
+        updatedRecord = created;
+      } else {
+        const target = records[idx];
+        targetName = target.participantName;
+        targetRoomTitle = target.roomTitle;
+        records[idx] = {
+          ...target,
+          lastSeenAt:
+            parsed.data.status === "confirmed" ? nowIso : target.lastSeenAt,
+          verifications: [...(target.verifications || []), verification].slice(-40),
+        };
+        updatedRecord = records[idx];
+      }
+
+      await writeLiveAttendanceRecords(records.slice(0, 600));
 
       appendDbAuditLog(
         db,
@@ -167,7 +238,7 @@ export async function POST(request: Request) {
         parsed.data.status === "confirmed"
           ? "تأیید حضور دوره‌ای در کلاس"
           : "عدم پاسخ به تأیید حضور دوره‌ای",
-        `${target.participantName} در کلاس ${target.roomTitle} (${verification.tehranTime})`,
+        `${targetName} در کلاس ${targetRoomTitle} (${verification.tehranTime})`,
         parsed.data.status === "missed" ? "warning" : "info",
         ip,
         {
@@ -183,7 +254,7 @@ export async function POST(request: Request) {
         ok: true,
         recorded: true,
         verification,
-        record: records[idx],
+        record: updatedRecord,
       });
     }
 

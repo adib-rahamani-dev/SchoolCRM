@@ -639,6 +639,7 @@ export function MonitoringPanel({
                   pingMs: p.rttMs ?? p.pingMs,
                   online: p.online,
                   status: p.status,
+                  connectionState: p.connectionState,
                 });
                 const vers = p.verifications || [];
                 const confirmedCount = vers.filter(
@@ -684,6 +685,16 @@ export function MonitoringPanel({
                         <div className="text-[11px] text-[#6B7280] truncate">
                           {p.roomTitle} • ورود (تهران):{" "}
                           {getTehranTimeString(p.enteredAt)}
+                          {(p.lateMinutes ?? 0) > 0 && (
+                            <span className="mr-2 font-semibold text-amber-600">
+                              • {p.lateMinutes} دقیقه تأخیر
+                            </span>
+                          )}
+                          {(p.disconnectCount ?? 0) > 0 && (
+                            <span className="mr-2 font-semibold text-rose-600">
+                              • {p.disconnectCount} قطعی
+                            </span>
+                          )}
                           {vers.length > 0 && (
                             <span
                               className={`mr-2 font-semibold ${
@@ -1028,34 +1039,41 @@ export function MonitoringPanel({
                   <span>در حال حاضر تردد آنلاینی برای این کلاس ثبت نشده است.</span>
                 </div>
               ) : (
-                selectedClassParticipants.map((p) => (
-                  <div
-                    key={p.id}
-                    className="py-3 flex items-center justify-between gap-2"
-                  >
-                    <div>
-                      <div className="font-bold">{p.participantName}</div>
-                      <div className="text-[11px] text-[#6B7280]">
-                        ورود: {formatClockFa(p.enteredAt)} • آخرین پینگ:{" "}
-                        {formatClockFa(p.lastSeenAt)}
+                selectedClassParticipants.map((p) => {
+                  const conn = getConnectionBadge(p.lastSeenAt, {
+                    pingMs: p.rttMs ?? p.pingMs,
+                    online: p.online,
+                    status: p.status,
+                    connectionState: p.connectionState,
+                  });
+                  return (
+                    <div
+                      key={p.id}
+                      className="py-3 flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="font-bold">{p.participantName}</div>
+                        <div className="text-[11px] text-[#6B7280]">
+                          ورود: {formatClockFa(p.enteredAt)} • آخرین فعالیت:{" "}
+                          {formatClockFa(p.lastSeenAt)}
+                          {(p.disconnectCount ?? 0) > 0 &&
+                            ` • ${p.disconnectCount} قطعی`}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono tabular-nums text-[#6B7280]">
+                          {formatDuration(p.durationSeconds)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${conn.badgeClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${conn.dotClass}`} />
+                          {conn.label}
+                        </span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono tabular-nums text-[#6B7280]">
-                        {formatDuration(p.durationSeconds)}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          p.status === "in_class"
-                            ? "bg-emerald-500/10 text-emerald-600"
-                            : "bg-amber-500/10 text-amber-600"
-                        }`}
-                      >
-                        {p.status === "in_class" ? "آنلاین" : "قطع"}
-                      </span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

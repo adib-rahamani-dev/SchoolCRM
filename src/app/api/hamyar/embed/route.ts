@@ -10,7 +10,7 @@ const embedRequestSchema = z.object({
   participantName: z.string().min(1).max(80),
   externalUserId: z.string().min(1).max(80),
   role: z.enum(["attendee", "host"]).default("attendee"),
-  ttlSeconds: z.number().int().min(60).max(1800).default(900),
+  ttlSeconds: z.number().int().min(60).max(28800).default(21600),
 });
 
 export async function POST(request: Request) {
@@ -116,8 +116,6 @@ export async function POST(request: Request) {
           role: effectiveRole,
           ttlSeconds,
           allowedOrigins: [derivedOrigin],
-          quality: streamQuality,
-          hdEnabled: streamQuality !== "standard",
         }),
       }
     );

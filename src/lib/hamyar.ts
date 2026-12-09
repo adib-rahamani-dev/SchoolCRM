@@ -71,3 +71,103 @@ export async function hamyarFetch<T>(
     };
   }
 }
+
+export interface HamyarAttendanceSession {
+  joinedAt: string;
+  leftAt: string | null;
+  durationSeconds?: number;
+}
+
+export type HamyarConnectionState = "connected" | "unstable" | "disconnected";
+
+export interface HamyarAttendanceItem {
+  roomId: string;
+  roomTitle: string;
+  externalUserId: string;
+  participantName: string;
+  role: string;
+  connectionState: HamyarConnectionState | string;
+  firstJoinedAt: string | null;
+  lastSeenAt: string | null;
+  activeSeconds: number;
+  disconnectCount: number;
+  sessions: HamyarAttendanceSession[];
+}
+
+export interface HamyarAttendanceResponse {
+  date: string;
+  timezone: string;
+  items: HamyarAttendanceItem[];
+}
+
+export interface HamyarAttendanceFetchResult {
+  ok: boolean;
+  data: HamyarAttendanceResponse | null;
+  stale: boolean;
+  error?: string;
+}
+
+interface AttendanceCacheEntry {
+  data: HamyarAttendanceResponse;
+  fetchedAt: number;
+}
+
+const ATTENDANCE_CACHE_TTL_MS = 5_000;
+const attendanceCache = new Map<string, AttendanceCacheEntry>();
+
+/**
+ * Fetches authoritative attendance from Hamyar v1 API with a 5-second server-side cache
+ * and stale-fallback so temporary upstream hiccups never clear live monitoring.
+ */
+export async function fetchHamyarAttendance(params: {
+  date: string;
+  roomId?: string | null;
+}): Promise<HamyarAttendanceFetchResult> {
+  const date = params.date;
+  const roomId = params.roomId?.trim() || null;
+  const cacheKey = `${date}::${roomId || "all"}`;
+  const cached = attendanceCache.get(cacheKey);
+  const now = Date.now();
+
+  if (cached && now - cached.fetchedAt < ATTENDANCE_CACHE_TTL_MS) {
+    return { ok: true, data: cached.data, stale: false };
+  }
+
+  const path = roomId
+    ? `/rooms/${encodeURIComponent(roomId)}/attendance?date=${encodeURIComponent(date)}`
+    : `/attendance?date=${encodeURIComponent(date)}`;
+
+  const res = await hamyarFetch<HamyarAttendanceResponse>(path);
+
+  if (res.ok && res.data && Array.isArray(res.data.items)) {
+    const cleanItems = res.data.items.filter(
+      (item) =>
+        item &&
+        typeof item.externalUserId === "string" &&
+        !item.externalUserId.startsWith("ghost-")
+    );
+    const normalized: HamyarAttendanceResponse = {
+      date: res.data.date || date,
+      timezone: res.data.timezone || "Asia/Tehran",
+      items: cleanItems,
+    };
+    attendanceCache.set(cacheKey, { data: normalized, fetchedAt: Date.now() });
+    return { ok: true, data: normalized, stale: false };
+  }
+
+  if (cached) {
+    return {
+      ok: true,
+      data: cached.data,
+      stale: true,
+      error: res.error,
+    };
+  }
+
+  return {
+    ok: false,
+    data: null,
+    stale: false,
+    error: res.error,
+  };
+}

@@ -6,11 +6,17 @@ import {
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
+import type {
+  HamyarAttendanceItem,
+  HamyarAttendanceSession,
+  HamyarConnectionState,
+} from "@/lib/hamyar";
 import {
   computeLateMinutes,
   detectTehranPeriod,
   getTehranDateKey,
   getTehranTimeString,
+  mapSessionsToTehranPeriods,
   type PeriodNumber,
 } from "@/lib/tehranTime";
 
@@ -51,6 +57,12 @@ export interface LiveAttendanceRecord {
   hamyarStatus?: string;
   tehranDate?: string;
   period?: PeriodNumber | null;
+  nationalId?: string;
+  connectionState?: HamyarConnectionState;
+  disconnectCount?: number;
+  activeMinutes?: number;
+  source?: "hamyar" | "local";
+  sessions?: HamyarAttendanceSession[];
   connectionEvents?: ConnectionEventRecord[];
   verifications?: AttendanceVerificationRecord[];
 }
@@ -96,27 +108,35 @@ export function resolveParticipantIdentity(
   fallbackRole: string,
   roomTitle: string
 ): {
+  resolvedId: string;
   name: string;
   role: string;
   roleLabel: string;
   classCode?: string;
+  nationalId?: string;
 } {
   const students = resolveStudentsList(db);
   const staff = resolveStaffList(db);
   const classes = resolveClassesList(db);
   const classCodes = classes.map((c) => c.code);
 
-  const student = students.find((s) => s.id === participantId);
+  const student = students.find(
+    (s) => s.id === participantId || s.nationalId === participantId
+  );
   if (student) {
     return {
+      resolvedId: student.id,
       name: student.name,
       role: "student",
       roleLabel: "دانش‌آموز",
       classCode: student.classCode,
+      nationalId: student.nationalId,
     };
   }
 
-  const member = staff.find((m) => m.id === participantId);
+  const member = staff.find(
+    (m) => m.id === participantId || m.nationalId === participantId
+  );
   if (member) {
     const roleLabel =
       member.role === "admin"
@@ -125,20 +145,23 @@ export function resolveParticipantIdentity(
         ? "معاون"
         : "دبیر";
     return {
+      resolvedId: member.id,
       name: member.name,
       role: member.role,
       roleLabel,
       classCode:
         inferClassCodeFromRoomTitle(roomTitle, classCodes) ||
         member.assignedClasses.find((c) => c !== "همه" && c !== "همه کلاس‌ها"),
+      nationalId: member.nationalId,
     };
   }
 
   const cleanFallbackName = fallbackName.replace(/\s*\([^)]*\)\s*$/, "").trim();
-  const isStudent = fallbackRole === "student";
+  const isStudent = fallbackRole === "student" || fallbackRole === "attendee";
   return {
+    resolvedId: participantId,
     name: cleanFallbackName || fallbackName,
-    role: fallbackRole,
+    role: isStudent ? "student" : fallbackRole,
     roleLabel: isStudent ? "دانش‌آموز" : "دبیر",
     classCode: inferClassCodeFromRoomTitle(roomTitle, classCodes),
   };
@@ -224,4 +247,182 @@ export function normalizeAndEnrichLiveRecords(
   }
 
   return { enriched: deduplicated, mutated };
+}
+
+function normalizeHamyarConnectionState(
+  rawState: string | undefined
+): HamyarConnectionState {
+  if (rawState === "connected" || rawState === "unstable" || rawState === "disconnected") {
+    return rawState;
+  }
+  return "disconnected";
+}
+
+/**
+ * Maps authoritative Hamyar v1 Attendance items onto per-period SchoolCRM LiveAttendanceRecords,
+ * ignoring ghost-* IDs, resolving SchoolCRM student/staff identities, and merging local
+ * "ضمانت حضور" verifications and ping telemetry.
+ */
+export function mapHamyarAttendanceToLiveRecords(
+  items: HamyarAttendanceItem[],
+  localRecords: LiveAttendanceRecord[],
+  db: SchoolDbData,
+  tehranDate: string,
+  nowMs = Date.now()
+): LiveAttendanceRecord[] {
+  const periodConfigs = db.schoolSettings?.periodSchedules;
+  const activePeriodNow = detectTehranPeriod(nowMs, periodConfigs)?.id ?? null;
+  const isToday = tehranDate === getTehranDateKey(nowMs);
+
+  // Index local records for merging verifications & ping metrics
+  const localByKey = new Map<string, LiveAttendanceRecord[]>();
+  for (const rec of localRecords) {
+    const recDate = rec.tehranDate || getTehranDateKey(rec.enteredAt);
+    if (recDate !== tehranDate) continue;
+    const identity = resolveParticipantIdentity(
+      db,
+      rec.participantId,
+      rec.participantName,
+      rec.role,
+      rec.roomTitle
+    );
+    const key = `${rec.roomId}::${identity.resolvedId}`;
+    const list = localByKey.get(key) || [];
+    list.push(rec);
+    localByKey.set(key, list);
+  }
+
+  const output: LiveAttendanceRecord[] = [];
+
+  for (const item of items) {
+    if (!item.externalUserId || item.externalUserId.startsWith("ghost-")) {
+      continue;
+    }
+
+    const identity = resolveParticipantIdentity(
+      db,
+      item.externalUserId,
+      item.participantName,
+      item.role,
+      item.roomTitle
+    );
+
+    const connState = normalizeHamyarConnectionState(item.connectionState);
+    const localMatches =
+      localByKey.get(`${item.roomId}::${identity.resolvedId}`) || [];
+    const latestLocal = localMatches[0];
+    const allVerifications = localMatches.flatMap((l) => l.verifications || []);
+
+    const periodSummaries = mapSessionsToTehranPeriods(
+      item.sessions || [],
+      tehranDate,
+      periodConfigs,
+      nowMs
+    );
+
+    if (periodSummaries.length > 0) {
+      for (const ps of periodSummaries) {
+        const isOngoingPeriod = isToday && activePeriodNow === ps.period;
+        const status: "in_class" | "completed" | "offline" =
+          connState === "connected" || connState === "unstable"
+            ? isOngoingPeriod || ps.leftAt === null
+              ? "in_class"
+              : "completed"
+            : isOngoingPeriod
+            ? "offline"
+            : "completed";
+
+        const periodVerifications = allVerifications.filter(
+          (v) => v.period === ps.period || v.period === null
+        );
+
+        output.push({
+          id: `hamyar-${item.roomId}-${identity.resolvedId}-${tehranDate}-p${ps.period}`,
+          roomId: item.roomId,
+          roomTitle: item.roomTitle,
+          classCode: identity.classCode,
+          participantId: identity.resolvedId,
+          participantName: identity.name,
+          nationalId: identity.nationalId,
+          role: identity.role,
+          roleLabel: identity.roleLabel,
+          enteredAt: ps.joinedAt,
+          lastSeenAt:
+            item.lastSeenAt || ps.leftAt || ps.joinedAt,
+          exitedAt: ps.leftAt,
+          durationSeconds: ps.activeSeconds,
+          activeMinutes: ps.activeMinutes,
+          lateMinutes: ps.lateMinutes,
+          status,
+          connectionState: connState,
+          disconnectCount: item.disconnectCount ?? 0,
+          pingMs: latestLocal?.pingMs,
+          rttMs: latestLocal?.rttMs,
+          online: connState !== "disconnected",
+          tabVisible: latestLocal?.tabVisible ?? true,
+          hamyarStatus: connState,
+          tehranDate,
+          period: ps.period,
+          source: "hamyar",
+          sessions: item.sessions,
+          connectionEvents: latestLocal?.connectionEvents || [],
+          verifications: periodVerifications,
+        });
+      }
+    } else {
+      // Fallback when sessions fall outside scheduled periods or are empty
+      const fallbackJoined =
+        item.firstJoinedAt ||
+        item.lastSeenAt ||
+        new Date(nowMs).toISOString();
+      const fallbackPeriod =
+        detectTehranPeriod(fallbackJoined, periodConfigs)?.id ?? null;
+      const lateMinutes = computeLateMinutes(
+        fallbackJoined,
+        fallbackPeriod,
+        periodConfigs
+      );
+      const activeSeconds = Math.max(0, Math.round(item.activeSeconds || 0));
+      const status: "in_class" | "completed" | "offline" =
+        connState === "connected" || connState === "unstable"
+          ? "in_class"
+          : isToday
+          ? "offline"
+          : "completed";
+
+      output.push({
+        id: `hamyar-${item.roomId}-${identity.resolvedId}-${tehranDate}`,
+        roomId: item.roomId,
+        roomTitle: item.roomTitle,
+        classCode: identity.classCode,
+        participantId: identity.resolvedId,
+        participantName: identity.name,
+        nationalId: identity.nationalId,
+        role: identity.role,
+        roleLabel: identity.roleLabel,
+        enteredAt: fallbackJoined,
+        lastSeenAt: item.lastSeenAt || fallbackJoined,
+        exitedAt: connState === "disconnected" ? item.lastSeenAt : null,
+        durationSeconds: activeSeconds,
+        activeMinutes: Math.round(activeSeconds / 60),
+        lateMinutes,
+        status,
+        connectionState: connState,
+        disconnectCount: item.disconnectCount ?? 0,
+        pingMs: latestLocal?.pingMs,
+        rttMs: latestLocal?.rttMs,
+        online: connState !== "disconnected",
+        tabVisible: latestLocal?.tabVisible ?? true,
+        hamyarStatus: connState,
+        tehranDate,
+        period: fallbackPeriod,
+        source: "hamyar",
+        sessions: item.sessions || [],
+        connectionEvents: latestLocal?.connectionEvents || [],
+        verifications: allVerifications,
+      });
+    }
+  }
+
+  return output;
 }

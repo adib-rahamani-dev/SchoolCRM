@@ -8,7 +8,9 @@ import {
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
+import { fetchHamyarAttendance } from "@/lib/hamyar";
 import {
+  mapHamyarAttendanceToLiveRecords,
   normalizeAndEnrichLiveRecords,
   readLiveAttendanceRecords,
   writeLiveAttendanceRecords,
@@ -74,16 +76,28 @@ export async function GET(request: Request) {
   const uptimeSeconds = Math.round(process.uptime());
   const uptimeMinutes = Math.round(uptimeSeconds / 60);
 
-  const [db, rawRecords] = await Promise.all([
+  const tehranDate = getTehranDateKey();
+  const [db, rawRecords, hamyarRes] = await Promise.all([
     readSchoolDb(),
     readLiveAttendanceRecords(),
+    fetchHamyarAttendance({ date: tehranDate }),
   ]);
 
-  const { enriched: normalizedRecords, mutated } =
+  const { enriched: localRecords, mutated } =
     normalizeAndEnrichLiveRecords(rawRecords, db);
   if (mutated) {
-    await writeLiveAttendanceRecords(normalizedRecords).catch(() => {});
+    await writeLiveAttendanceRecords(localRecords).catch(() => {});
   }
+
+  const normalizedRecords =
+    hamyarRes.ok && hamyarRes.data
+      ? mapHamyarAttendanceToLiveRecords(
+          hamyarRes.data.items,
+          localRecords,
+          db,
+          tehranDate
+        )
+      : localRecords.filter((r) => !r.participantId.startsWith("ghost-"));
 
   const activeRecords = normalizedRecords.filter((r) => r.status === "in_class");
   const offlineRecords = normalizedRecords.filter((r) => r.status === "offline");
@@ -166,7 +180,9 @@ export async function GET(request: Request) {
     ok: true,
     sampledAt: new Date().toISOString(),
     serverNow: Date.now(),
-    tehranDate: getTehranDateKey(),
+    tehranDate,
+    attendanceSource: hamyarRes.data ? "hamyar" : "local_fallback",
+    attendanceStale: hamyarRes.stale,
     activePeriod:
       detectTehranPeriod(null, db.schoolSettings.periodSchedules)?.id ?? null,
     system: {

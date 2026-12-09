@@ -225,10 +225,10 @@ export interface PeriodScheduleConfig {
 }
 
 export const DEFAULT_PERIOD_SCHEDULES: PeriodScheduleConfig[] = [
-  { id: 1, label: "زنگ اول", startTime: "08:00", endTime: "09:30", graceMinutes: 10 },
-  { id: 2, label: "زنگ دوم", startTime: "09:45", endTime: "11:15", graceMinutes: 10 },
-  { id: 3, label: "زنگ سوم", startTime: "11:30", endTime: "13:00", graceMinutes: 10 },
-  { id: 4, label: "زنگ چهارم", startTime: "13:30", endTime: "15:00", graceMinutes: 10 },
+  { id: 1, label: "زنگ ۱", startTime: "08:00", endTime: "08:50", graceMinutes: 10 },
+  { id: 2, label: "زنگ ۲", startTime: "09:00", endTime: "09:50", graceMinutes: 10 },
+  { id: 3, label: "زنگ ۳", startTime: "10:00", endTime: "10:50", graceMinutes: 10 },
+  { id: 4, label: "زنگ ۴", startTime: "11:00", endTime: "11:50", graceMinutes: 10 },
 ];
 
 export interface SchoolSettings {
