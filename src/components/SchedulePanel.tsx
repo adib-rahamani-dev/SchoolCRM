@@ -11,12 +11,18 @@ import {
   X,
   Loader2,
 } from "lucide-react";
-import type { ScheduleSlot, SchoolClass, StaffMember } from "@/types/crm";
+import type {
+  PeriodScheduleConfig,
+  ScheduleSlot,
+  SchoolClass,
+  StaffMember,
+} from "@/types/crm";
 
 interface SchedulePanelProps {
   slots: ScheduleSlot[];
   classes: SchoolClass[];
   staff?: StaffMember[];
+  periodSchedules?: PeriodScheduleConfig[];
   canEdit?: boolean;
   onRosterAction?: (
     payload: Record<string, unknown>,
@@ -45,10 +51,19 @@ export function SchedulePanel({
   slots,
   classes,
   staff = [],
+  periodSchedules,
   canEdit = false,
   onRosterAction,
   onJoinOnlineClass,
 }: SchedulePanelProps) {
+  const activePeriods =
+    periodSchedules && periodSchedules.length > 0
+      ? periodSchedules.map((p) => ({
+          period: p.id,
+          label: p.label,
+          time: `${p.startTime} تا ${p.endTime}`,
+        }))
+      : PERIODS;
   const [selectedClassId, setSelectedClassId] = useState<string>("all");
   const [showSlotModal, setShowSlotModal] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | undefined>(
@@ -195,7 +210,7 @@ export function SchedulePanel({
               <th className="py-3.5 px-4 font-bold text-[#141B24] w-28 border-l border-[#E4E2DA]">
                 روز هفته
               </th>
-              {PERIODS.map((p) => (
+              {activePeriods.map((p) => (
                 <th
                   key={p.period}
                   className="py-3.5 px-4 font-semibold text-[#141B24] border-l border-[#E4E2DA] last:border-l-0"
@@ -214,7 +229,7 @@ export function SchedulePanel({
                 <td className="py-4 px-4 font-bold text-[#141B24] bg-[#F9F8F5]/50 border-l border-[#E4E2DA]">
                   {d}
                 </td>
-                {PERIODS.map((p) => {
+                {activePeriods.map((p) => {
                   const cellSlots = filteredSlots.filter(
                     (s) => s.day === d && s.period === p.period
                   );

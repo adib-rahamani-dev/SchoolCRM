@@ -4,8 +4,10 @@ import {
   DEFAULT_MAINTENANCE_MODE,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
+  type AttendanceStatus,
   type BroadcastMessage,
   type DirectLetter,
+  type ExamTelemetryEvent,
   type MaintenanceModeConfig,
   type OnlineExam,
   type OnlineRoomMeta,
@@ -31,8 +33,11 @@ export interface StoredExamResult {
   subject: string;
   studentId: string;
   studentName?: string;
+  classCode?: string;
+  className?: string;
   earnedPoints: number;
   totalPoints: number;
+  durationSeconds?: number;
   mcqAnswers?: Record<string, number>;
   essayAnswers?: Record<string, string>;
   uploadedFiles?: Record<
@@ -42,9 +47,49 @@ export interface StoredExamResult {
   tabSwitchCount?: number;
   fullscreenExitCount?: number;
   proctorSnapshots?: { capturedAt: string; dataUrl: string }[];
+  telemetryLogs?: ExamTelemetryEvent[];
+  deviceInfo?: string;
+  ip?: string;
+  teacherFeedback?: string;
   flaggedForReview?: boolean;
   gradingStatus?: "auto_graded" | "pending_manual" | "graded";
   submittedAt: string;
+}
+
+export interface ExamAttemptSession {
+  id: string;
+  examId: string;
+  studentId: string;
+  studentName: string;
+  classCode: string;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  tabSwitchCount: number;
+  fullscreenExitCount: number;
+  status: "in_progress" | "submitted";
+  ip: string;
+}
+
+export interface ManualAttendanceEntry {
+  studentId: string;
+  studentName?: string;
+  status: AttendanceStatus;
+  lateMinutes?: number;
+  note?: string;
+}
+
+export interface ManualAttendanceSheet {
+  id: string;
+  classId: string;
+  classCode: string;
+  sessionDate: string; // YYYY-MM-DD Tehran
+  persianDate: string;
+  period: 1 | 2 | 3 | 4;
+  subject?: string;
+  recordedById: string;
+  recordedByName: string;
+  records: ManualAttendanceEntry[];
+  updatedAt: string;
 }
 
 export interface ParentAlertRecord {
@@ -85,6 +130,10 @@ export interface StudentSubjectScore {
   finalExam: number;
   continuous: number;
   total: number;
+  term?: "term1" | "term2" | "final";
+  note?: string;
+  gradedBy?: string;
+  updatedAt?: string;
 }
 
 export interface SmsConfig {
@@ -95,7 +144,11 @@ export interface SmsConfig {
 
 export interface SchoolDbData {
   customExams: OnlineExam[];
+  examOverrides?: Record<string, Partial<OnlineExam>>;
+  deletedExamIds?: string[];
   examResults: StoredExamResult[];
+  examAttemptSessions?: ExamAttemptSession[];
+  manualAttendanceSheets?: ManualAttendanceSheet[];
   parentAlerts: ParentAlertRecord[];
   announcements: AnnouncementRecord[];
   broadcastMessages: BroadcastMessage[];
@@ -135,10 +188,10 @@ const DEFAULT_SUBJECTS: SubjectDefinition[] = [
   { id: "sub-5", title: "زبان انگلیسی", code: "ENG-1", coefficient: 2, grade: "همه پایه‌ها", teacherName: "محمد طاهرخاني(زبان)" },
 ];
 
-const DATA_DIR = process.env.VERCEL
+export const DATA_DIR = process.env.VERCEL
   ? "/tmp/schoolcrm-data"
   : path.join(process.cwd(), ".data");
-const DB_FILE = path.join(DATA_DIR, "school-db.json");
+export const DB_FILE = path.join(DATA_DIR, "school-db.json");
 
 export async function readSchoolDb(): Promise<SchoolDbData> {
   try {
@@ -146,7 +199,20 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
     const parsed = JSON.parse(raw) as Partial<SchoolDbData>;
     return {
       customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
+      examOverrides:
+        parsed.examOverrides && typeof parsed.examOverrides === "object"
+          ? parsed.examOverrides
+          : {},
+      deletedExamIds: Array.isArray(parsed.deletedExamIds)
+        ? parsed.deletedExamIds
+        : [],
       examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
+      examAttemptSessions: Array.isArray(parsed.examAttemptSessions)
+        ? parsed.examAttemptSessions
+        : [],
+      manualAttendanceSheets: Array.isArray(parsed.manualAttendanceSheets)
+        ? parsed.manualAttendanceSheets
+        : [],
       parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
       announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
       broadcastMessages: Array.isArray(parsed.broadcastMessages)
@@ -251,7 +317,11 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
   } catch {
     return {
       customExams: [],
+      examOverrides: {},
+      deletedExamIds: [],
       examResults: [],
+      examAttemptSessions: [],
+      manualAttendanceSheets: [],
       parentAlerts: [],
       announcements: [],
       broadcastMessages: [],

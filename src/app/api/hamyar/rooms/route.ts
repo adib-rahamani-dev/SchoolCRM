@@ -8,6 +8,9 @@ import {
   getClientIpFromRequest,
   getSessionFromRequest,
   hasDbPermission,
+  resolveAccessibleClassesForStaff,
+  resolveClassesList,
+  resolveStaffList,
 } from "@/lib/rosterServer";
 import type { UserRole } from "@/lib/security";
 
@@ -64,6 +67,7 @@ export async function GET(request: Request) {
           "student",
         ],
         classCode: meta?.classCode,
+        createdById: meta?.createdById,
       };
     });
 
@@ -71,6 +75,26 @@ export async function GET(request: Request) {
     items = items.filter((r) =>
       (r.allowedRoles as UserRole[]).includes(session.role)
     );
+    if (session.role === "teacher") {
+      const me = resolveStaffList(db).find((s) => s.id === session.userId);
+      const accessible = resolveAccessibleClassesForStaff(
+        me,
+        resolveClassesList(db)
+      );
+      if (accessible.length > 0) {
+        const codes = accessible.map((c) => c.code.toLowerCase());
+        items = items.filter((r) => {
+          if (r.roomType === "staff_meeting" || r.createdById === session.userId) {
+            return true;
+          }
+          const titleLower = String((r as { title?: string }).title || "").toLowerCase();
+          const metaCode = (r.classCode || "").toLowerCase();
+          return codes.some(
+            (code) => metaCode === code || titleLower.includes(code)
+          );
+        });
+      }
+    }
   }
 
   return NextResponse.json({
@@ -136,6 +160,7 @@ export async function POST(request: Request) {
         roomType,
         allowedRoles: resolvedRoles,
         classCode: classCode ? cleanPlainText(classCode) : undefined,
+        createdById: session.userId,
         createdAt: new Date().toISOString(),
       };
       appendDbAuditLog(

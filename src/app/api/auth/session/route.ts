@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { readSchoolDb } from "@/lib/db";
+import { readSchoolDb, writeSchoolDb } from "@/lib/db";
 import {
+  appendDbAuditLog,
+  getClientIpFromRequest,
+  getUserAgentFromRequest,
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
@@ -13,7 +16,7 @@ import {
 } from "@/lib/security";
 
 const loginSchema = z.object({
-  username: z.string().min(5).max(40),
+  username: z.string().min(4).max(40),
   password: z.string().min(4).max(80),
 });
 
@@ -31,7 +34,7 @@ export async function GET(request: Request) {
   const db = await readSchoolDb();
   let resolvedSession: SessionPayload = verified;
 
-  if (verified.isSupervisor) {
+  if (verified.isSupervisor && !verified.ghostMode) {
     if (db.supervisorProfile?.name) {
       resolvedSession = { ...verified, name: db.supervisorProfile.name };
     }
@@ -55,6 +58,7 @@ export async function GET(request: Request) {
         name: staffMember.name,
         role: staffMember.role,
         assignedClasses: staffMember.assignedClasses,
+        streamQuality: staffMember.streamQuality || "standard",
       };
     }
   }
@@ -76,6 +80,8 @@ export async function POST(request: Request) {
     const username = parsed.data.username.trim();
     const password = parsed.data.password.trim();
     const now = Date.now();
+    const ip = getClientIpFromRequest(request);
+    const userAgent = getUserAgentFromRequest(request);
     const isHttps =
       request.headers.get("x-forwarded-proto") === "https" ||
       request.url.startsWith("https://");
@@ -90,6 +96,7 @@ export async function POST(request: Request) {
         name: db.supervisorProfile?.name || "ناظر ارشد",
         role: "admin",
         nationalId: "rahmaniadib",
+        streamQuality: "ultra",
         isSupervisor: true,
         issuedAt: now,
         expiresAt: now + 1000 * 60 * 60 * 12,
@@ -122,6 +129,23 @@ export async function POST(request: Request) {
           : password === staffMatch.nationalId;
 
       if (!valid) {
+        appendDbAuditLog(
+          db,
+          null,
+          "تلاش ناموفق ورود (کادر)",
+          `رمز عبور اشتباه برای «${staffMatch.name}» (${staffMatch.nationalId})`,
+          "warning",
+          ip,
+          {
+            actorName: staffMatch.name,
+            actorId: staffMatch.id,
+            targetUserId: staffMatch.id,
+            actorRole: staffMatch.role,
+            category: "auth",
+            userAgent,
+          }
+        );
+        await writeSchoolDb(db).catch(() => {});
         return NextResponse.json(
           { error: "نام کاربری یا رمز عبور اشتباه است." },
           { status: 401 }
@@ -133,6 +157,8 @@ export async function POST(request: Request) {
         name: staffMatch.name,
         role: staffMatch.role,
         nationalId: staffMatch.nationalId,
+        assignedClasses: staffMatch.assignedClasses,
+        streamQuality: staffMatch.streamQuality || "standard",
         issuedAt: now,
         expiresAt: now + 1000 * 60 * 60 * 8,
       };
@@ -152,6 +178,23 @@ export async function POST(request: Request) {
             : password === studentMatch.nationalId || password === username;
 
         if (!valid) {
+          appendDbAuditLog(
+            db,
+            null,
+            "تلاش ناموفق ورود (دانش‌آموز)",
+            `رمز عبور اشتباه برای «${studentMatch.name}» (کلاس ${studentMatch.classCode})`,
+            "warning",
+            ip,
+            {
+              actorName: studentMatch.name,
+              actorId: studentMatch.id,
+              targetUserId: studentMatch.id,
+              actorRole: "student",
+              category: "auth",
+              userAgent,
+            }
+          );
+          await writeSchoolDb(db).catch(() => {});
           return NextResponse.json(
             { error: "نام کاربری یا رمز عبور اشتباه است." },
             { status: 401 }
@@ -172,11 +215,42 @@ export async function POST(request: Request) {
     }
 
     if (!payload) {
+      appendDbAuditLog(
+        db,
+        null,
+        "ورود با کد ملی ناشناس",
+        `تلاش ورود با کد ملی ثبت‌نشده «${username}»`,
+        "warning",
+        ip,
+        {
+          actorName: "کاربر ناشناس",
+          actorRole: "system",
+          category: "auth",
+          userAgent,
+        }
+      );
+      await writeSchoolDb(db).catch(() => {});
       return NextResponse.json(
         { error: "کاربری با این کد ملی در سامانه ثبت نشده است." },
         { status: 401 }
       );
     }
+
+    appendDbAuditLog(
+      db,
+      payload,
+      "ورود موفق به سامانه",
+      `نشست امن با کد ملی برای «${payload.name}» صادر شد.`,
+      "info",
+      ip,
+      {
+        actorId: payload.userId,
+        targetUserId: payload.userId,
+        category: "auth",
+        userAgent,
+      }
+    );
+    await writeSchoolDb(db).catch(() => {});
 
     const token = signSessionToken(payload);
     const response = NextResponse.json({ ok: true, session: payload });

@@ -3,6 +3,7 @@ import os from "os";
 import { readSchoolDb } from "@/lib/db";
 import {
   getSessionFromRequest,
+  resolveAuditLogs,
   resolveClassesList,
   resolveStaffList,
   resolveStudentsList,
@@ -91,20 +92,27 @@ export async function GET(request: Request) {
   const classes = resolveClassesList(db);
   const students = resolveStudentsList(db);
   const staff = resolveStaffList(db);
+  const auditLogs = resolveAuditLogs(db);
 
   const classStats = classes.map((cls) => {
     const clsStudents = students.filter((s) => s.classCode === cls.code);
     const totalStudents = clsStudents.length;
     const clsCodeLower = cls.code.toLowerCase();
 
-    const activeInClass = activeRecords.filter((r) =>
-      r.roomTitle.toLowerCase().includes(clsCodeLower)
+    const activeInClass = activeRecords.filter(
+      (r) =>
+        r.classCode?.toLowerCase() === clsCodeLower ||
+        r.roomTitle.toLowerCase().includes(clsCodeLower)
     );
-    const offlineInClass = offlineRecords.filter((r) =>
-      r.roomTitle.toLowerCase().includes(clsCodeLower)
+    const offlineInClass = offlineRecords.filter(
+      (r) =>
+        r.classCode?.toLowerCase() === clsCodeLower ||
+        r.roomTitle.toLowerCase().includes(clsCodeLower)
     );
-    const completedInClass = completedRecords.filter((r) =>
-      r.roomTitle.toLowerCase().includes(clsCodeLower)
+    const completedInClass = completedRecords.filter(
+      (r) =>
+        r.classCode?.toLowerCase() === clsCodeLower ||
+        r.roomTitle.toLowerCase().includes(clsCodeLower)
     );
 
     const onlineStudents = activeInClass.filter(
@@ -133,19 +141,34 @@ export async function GET(request: Request) {
   const liveParticipants = [
     ...activeRecords,
     ...offlineRecords.slice(0, 15),
-  ].slice(0, 40);
+  ].slice(0, 50);
 
   const flaggedResults = db.examResults.filter((r) => r.flaggedForReview);
   const pendingManualCount = db.examResults.filter(
     (r) => r.gradingStatus === "pending_manual"
   ).length;
+  const activeAttempts = (db.examAttemptSessions || []).filter(
+    (a) => a.status === "in_progress"
+  );
+
+  let mediaSnapshotsCount = 0;
+  let mediaFilesCount = 0;
+  for (const res of db.examResults) {
+    mediaSnapshotsCount += res.proctorSnapshots?.length ?? 0;
+    if (res.uploadedFiles) {
+      mediaFilesCount += Object.values(res.uploadedFiles).filter(
+        (f) => Boolean(f.dataUrl)
+      ).length;
+    }
+  }
 
   return NextResponse.json({
     ok: true,
     sampledAt: new Date().toISOString(),
     serverNow: Date.now(),
     tehranDate: getTehranDateKey(),
-    activePeriod: detectTehranPeriod()?.id ?? null,
+    activePeriod:
+      detectTehranPeriod(null, db.schoolSettings.periodSchedules)?.id ?? null,
     system: {
       cpuCount,
       cpuModel,
@@ -170,10 +193,13 @@ export async function GET(request: Request) {
       totalSubmissions: db.examResults.length,
       flaggedCount: flaggedResults.length,
       pendingManualCount,
-      recentFlagged: flaggedResults.slice(0, 6).map((r) => ({
+      activeAttemptsCount: activeAttempts.length,
+      activeAttempts: activeAttempts.slice(0, 10),
+      recentFlagged: flaggedResults.slice(0, 8).map((r) => ({
         id: r.id,
         examTitle: r.examTitle,
         studentName: r.studentName || r.studentId,
+        classCode: r.classCode || "—",
         tabSwitchCount: r.tabSwitchCount ?? 0,
         fullscreenExitCount: r.fullscreenExitCount ?? 0,
         submittedAt: r.submittedAt,
@@ -183,9 +209,14 @@ export async function GET(request: Request) {
       staffCount: staff.length,
       activeStaffCount: staff.filter((s) => s.status === "active").length,
       studentCount: students.length,
+      completedProfilesCount: students.filter((s) => s.profileCompleted).length,
       classCount: classes.length,
       parentAlertsCount: db.parentAlerts.length,
       announcementsCount: db.announcements.length,
+      manualSheetsCount: (db.manualAttendanceSheets || []).length,
+      auditLogsCount: auditLogs.length,
+      mediaSnapshotsCount,
+      mediaFilesCount,
       smsProvider: db.smsConfig.provider,
     },
   });

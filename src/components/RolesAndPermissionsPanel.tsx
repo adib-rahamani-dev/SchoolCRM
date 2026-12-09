@@ -60,24 +60,30 @@ export function RolesAndPermissionsPanel({
   const [savingMaint, setSavingMaint] = useState(false);
 
   useEffect(() => {
-    setDraft(rolePermissions);
+    const timer = setTimeout(() => {
+      setDraft(rolePermissions);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [rolePermissions]);
 
   useEffect(() => {
-    setMaintEnabled(maintenanceMode.enabled);
-    setMaintMessage(maintenanceMode.message);
-    if (maintenanceMode.durationMinutes) {
-      setDurationMinutes(String(maintenanceMode.durationMinutes));
-    }
-    if (maintenanceMode.endsAt) {
-      const d = new Date(maintenanceMode.endsAt);
-      if (!Number.isNaN(d.getTime())) {
-        const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-          .toISOString()
-          .slice(0, 16);
-        setEndsAtInput(local);
+    const timer = setTimeout(() => {
+      setMaintEnabled(maintenanceMode.enabled);
+      setMaintMessage(maintenanceMode.message);
+      if (maintenanceMode.durationMinutes) {
+        setDurationMinutes(String(maintenanceMode.durationMinutes));
       }
-    }
+      if (maintenanceMode.endsAt) {
+        const d = new Date(maintenanceMode.endsAt);
+        if (!Number.isNaN(d.getTime())) {
+          const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+            .toISOString()
+            .slice(0, 16);
+          setEndsAtInput(local);
+        }
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [maintenanceMode]);
 
   const togglePermission = (role: UserRole, key: PermissionKey) => {
@@ -146,7 +152,7 @@ export function RolesAndPermissionsPanel({
               مدیریت نقش‌ها و دسترسی‌ها (RBAC)
             </h2>
             <p className="text-xs text-[#6B7280] mt-1">
-              تنظیم دسترسی‌های دقیق هر نقش در رابط کاربری و مسیرهای سرور. به صورت پیش‌فرض، امکان «ایجاد کلاس» برای دبیر غیرفعال است.
+              تنظیم دسترسی‌های دقیق هر نقش در رابط کاربری و مسیرهای سرور (از جمله ساخت کلاس و ثبت نمره دستی برای دبیران).
             </p>
           </div>
           <div className="flex items-center gap-2">

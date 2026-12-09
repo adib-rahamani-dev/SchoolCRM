@@ -1,4 +1,4 @@
-import type { UserRole } from "@/lib/security";
+import type { StreamQuality, UserRole } from "@/lib/security";
 
 export type AttendanceStatus =
   | "present"
@@ -17,6 +17,8 @@ export interface StaffMember {
   status: "active" | "on_leave";
   assignedClasses: string[];
   twoFactorEnabled: boolean;
+  streamQuality?: StreamQuality;
+  bio?: string;
 }
 
 export interface SchoolClass {
@@ -26,6 +28,7 @@ export interface SchoolClass {
   grade: string;
   field: string;
   homeroomTeacher: string;
+  ownerId?: string;
   studentCount: number;
   capacity: number;
   roomNumber: string;
@@ -43,6 +46,16 @@ export interface Student {
   className: string;
   grade: string;
   parentPhone: string;
+  studentPhone?: string;
+  motherPhone?: string;
+  homePhone?: string;
+  emergencyContact?: string;
+  address?: string;
+  birthDate?: string;
+  fieldOfStudy?: string;
+  bio?: string;
+  profileCompleted?: boolean;
+  profileUpdatedAt?: string;
   gpa: number;
   attendanceRate: number;
   disciplineScore: number;
@@ -96,10 +109,14 @@ export interface OnlineExam {
   id: string;
   title: string;
   subject: string;
+  description?: string;
   classId: string;
   className: string;
   teacherName: string;
+  createdById?: string;
   date: string;
+  startsAt?: string | null;
+  endsAt?: string | null;
   durationMinutes: number;
   totalPoints: number;
   status: "active" | "upcoming" | "completed";
@@ -108,9 +125,32 @@ export interface OnlineExam {
   requireFullscreen?: boolean;
   requireWebcam?: boolean;
   maxTabSwitches?: number;
+  allowMultipleAttempts?: boolean;
+  autoSubmitOnViolation?: boolean;
+  watermarkEnabled?: boolean;
   participantsCount: number;
   averageScore?: number;
   questions: ExamQuestion[];
+}
+
+export interface ExamTelemetryEvent {
+  type:
+    | "exam_started"
+    | "tab_switch"
+    | "window_blur"
+    | "fullscreen_exit"
+    | "copy_attempt"
+    | "paste_attempt"
+    | "context_menu"
+    | "devtools_shortcut"
+    | "print_screen"
+    | "webcam_snapshot"
+    | "webcam_lost"
+    | "auto_submit_violation"
+    | "exam_submitted";
+  at: string;
+  tehranTime: string;
+  detail?: string;
 }
 
 export interface SubjectGrade {
@@ -141,6 +181,7 @@ export interface BroadcastMessage {
   body: string;
   senderName: string;
   targetRole: "all" | "students" | "staff";
+  targetClassCode?: string;
   priority: "normal" | "urgent";
   createdAt: string;
 }
@@ -175,12 +216,29 @@ export interface DirectLetter {
   readAt?: string | null;
 }
 
+export interface PeriodScheduleConfig {
+  id: 1 | 2 | 3 | 4;
+  label: string;
+  startTime: string; // HH:MM e.g. "08:00"
+  endTime: string; // HH:MM e.g. "09:30"
+  graceMinutes: number;
+}
+
+export const DEFAULT_PERIOD_SCHEDULES: PeriodScheduleConfig[] = [
+  { id: 1, label: "زنگ اول", startTime: "08:00", endTime: "09:30", graceMinutes: 10 },
+  { id: 2, label: "زنگ دوم", startTime: "09:45", endTime: "11:15", graceMinutes: 10 },
+  { id: 3, label: "زنگ سوم", startTime: "11:30", endTime: "13:00", graceMinutes: 10 },
+  { id: 4, label: "زنگ چهارم", startTime: "13:30", endTime: "15:00", graceMinutes: 10 },
+];
+
 export interface SchoolSettings {
   schoolName: string;
   academicYear: string;
   welcomeBanner: string;
   allowStudentNameEdit: boolean;
   attendanceCheckIntervalMinutes?: number;
+  minPresenceMinutes?: number;
+  periodSchedules?: PeriodScheduleConfig[];
 }
 
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
@@ -189,6 +247,8 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   welcomeBanner: "",
   allowStudentNameEdit: false,
   attendanceCheckIntervalMinutes: 10,
+  minPresenceMinutes: 30,
+  periodSchedules: DEFAULT_PERIOD_SCHEDULES,
 };
 
 export interface MaintenanceModeConfig {
@@ -212,5 +272,6 @@ export interface OnlineRoomMeta {
   roomType: "class" | "staff_meeting" | "custom";
   allowedRoles: UserRole[];
   classCode?: string;
+  createdById?: string;
   createdAt: string;
 }

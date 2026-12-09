@@ -21,8 +21,10 @@ import {
   Unlock,
   X,
   Clock,
+  Download,
 } from "lucide-react";
-import type { AuditEvent } from "@/lib/security";
+import type { AuditCategory, AuditEvent } from "@/lib/security";
+import type { ExamAttemptSession } from "@/lib/db";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import { getPingBadgeStyle } from "@/lib/netQuality";
@@ -66,10 +68,13 @@ interface ExamStats {
   totalSubmissions: number;
   flaggedCount: number;
   pendingManualCount: number;
+  activeAttemptsCount?: number;
+  activeAttempts?: ExamAttemptSession[];
   recentFlagged: {
     id: string;
     examTitle: string;
     studentName: string;
+    classCode?: string;
     tabSwitchCount: number;
     fullscreenExitCount: number;
     submittedAt: string;
@@ -80,9 +85,14 @@ interface CrmSummary {
   staffCount: number;
   activeStaffCount: number;
   studentCount: number;
+  completedProfilesCount?: number;
   classCount: number;
   parentAlertsCount: number;
   announcementsCount: number;
+  manualSheetsCount?: number;
+  auditLogsCount?: number;
+  mediaSnapshotsCount?: number;
+  mediaFilesCount?: number;
   smsProvider: string;
 }
 
@@ -136,6 +146,9 @@ export function MonitoringPanel({
   );
   const [auditSeverityFilter, setAuditSeverityFilter] = useState<
     "all" | "info" | "warning" | "critical"
+  >("all");
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<
+    "all" | AuditCategory
   >("all");
   const [auditSearch, setAuditSearch] = useState("");
 
@@ -338,6 +351,8 @@ export function MonitoringPanel({
     return auditLogs.filter((log) => {
       const matchesSeverity =
         auditSeverityFilter === "all" || log.severity === auditSeverityFilter;
+      const matchesCategory =
+        auditCategoryFilter === "all" || log.category === auditCategoryFilter;
       const q = auditSearch.trim();
       const matchesQuery =
         !q ||
@@ -345,9 +360,38 @@ export function MonitoringPanel({
         log.actor.includes(q) ||
         log.details.includes(q) ||
         log.ip.includes(q);
-      return matchesSeverity && matchesQuery;
+      return matchesSeverity && matchesCategory && matchesQuery;
     });
-  }, [auditLogs, auditSeverityFilter, auditSearch]);
+  }, [auditLogs, auditSeverityFilter, auditCategoryFilter, auditSearch]);
+
+  const handleExportAuditCsv = () => {
+    const header = "timestamp,category,severity,actor,ip,action,details";
+    const escapeCsv = (val: string) =>
+      `"${String(val || "").replace(/"/g, '""')}"`;
+    const rows = filteredAuditLogs.map((l) =>
+      [
+        l.timestamp,
+        l.category || "system",
+        l.severity,
+        l.actor,
+        l.ip,
+        l.action,
+        l.details,
+      ]
+        .map(escapeCsv)
+        .join(",")
+    );
+    const bom = "\uFEFF";
+    const blob = new Blob([bom + [header, ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `schoolcrm-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-6">
@@ -726,7 +770,13 @@ export function MonitoringPanel({
               <FileWarning className="w-4 h-4 text-amber-600" />
               پایش آزمون‌ها و تخلفات
             </h3>
-            <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+              <div className="p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
+                <div className="text-[10px] text-[#6B7280]">در حال آزمون</div>
+                <div className="font-extrabold text-sm text-sky-600 tabular-nums mt-0.5">
+                  {examStats?.activeAttemptsCount ?? 0}
+                </div>
+              </div>
               <div className="p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
                 <div className="text-[10px] text-[#6B7280]">برگه‌ها</div>
                 <div className="font-extrabold text-sm tabular-nums mt-0.5">
@@ -746,6 +796,27 @@ export function MonitoringPanel({
                 </div>
               </div>
             </div>
+            {examStats?.activeAttempts && examStats.activeAttempts.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[10px] font-bold text-sky-700">
+                  آزمون‌دهندگان فعال لحظه‌ای ({examStats.activeAttempts.length})
+                </div>
+                {examStats.activeAttempts.slice(0, 3).map((att) => (
+                  <div
+                    key={att.id}
+                    className="p-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-[11px] flex items-center justify-between gap-2"
+                  >
+                    <span className="font-bold truncate">
+                      {att.studentName} ({att.classCode})
+                    </span>
+                    <span className="tabular-nums shrink-0 text-[10px]">
+                      تخلف لحظه‌ای:{" "}
+                      {(att.tabSwitchCount ?? 0) + (att.fullscreenExitCount ?? 0)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {examStats && examStats.recentFlagged.length > 0 && (
               <div className="space-y-1.5 pt-1">
                 {examStats.recentFlagged.slice(0, 3).map((item) => (
@@ -754,7 +825,7 @@ export function MonitoringPanel({
                     className="p-2 rounded-lg bg-rose-500/10 text-rose-700 text-[11px] flex items-center justify-between"
                   >
                     <span className="font-bold truncate">
-                      {item.studentName}
+                      {item.studentName} {item.classCode ? `(${item.classCode})` : ""}
                     </span>
                     <span className="tabular-nums shrink-0">
                       {item.tabSwitchCount} خروج تب
@@ -782,7 +853,7 @@ export function MonitoringPanel({
                 ? `${system.cpuCount} هسته (${system.platform} • ${system.nodeVersion})`
                 : "پایش منابع سرور"}{" "}
               {crmSummary
-                ? `• ${crmSummary.activeStaffCount}/${crmSummary.staffCount} کادر فعال • ${crmSummary.parentAlertsCount} هشدار ولی`
+                ? `• ${crmSummary.activeStaffCount}/${crmSummary.staffCount} کادر فعال • ${crmSummary.completedProfilesCount ?? 0}/${crmSummary.studentCount} پروفایل تکمیل • ${crmSummary.mediaSnapshotsCount ?? 0} عکس آزمون (${crmSummary.mediaFilesCount ?? 0} فایل)`
                 : ""}
             </p>
           </div>
@@ -811,7 +882,7 @@ export function MonitoringPanel({
             <Activity className="w-4 h-4 text-[#0F766E]" />
             گزارش لحظه‌ای رویدادها ({filteredAuditLogs.length})
           </h3>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#6B7280] absolute right-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -822,6 +893,24 @@ export function MonitoringPanel({
                 className="pr-8 pl-3 py-1.5 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB]"
               />
             </div>
+            <select
+              value={auditCategoryFilter}
+              onChange={(e) =>
+                setAuditCategoryFilter(e.target.value as "all" | AuditCategory)
+              }
+              className="px-2.5 py-1.5 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] font-semibold"
+            >
+              <option value="all">همه دسته‌ها</option>
+              <option value="auth">احراز هویت</option>
+              <option value="exam">آزمون و ضدتقلب</option>
+              <option value="attendance">حضور و غیاب</option>
+              <option value="grade">نمرات و کارنامه</option>
+              <option value="profile">پروفایل و کاربران</option>
+              <option value="class">کلاس‌ها</option>
+              <option value="communication">نامه‌ها و پیام‌ها</option>
+              <option value="security">امنیت و حافظه</option>
+              <option value="admin">مدیریت کل</option>
+            </select>
             <select
               value={auditSeverityFilter}
               onChange={(e) =>
@@ -836,6 +925,15 @@ export function MonitoringPanel({
               <option value="warning">هشدار</option>
               <option value="critical">بحرانی</option>
             </select>
+            <button
+              type="button"
+              onClick={handleExportAuditCsv}
+              className="px-3 py-1.5 rounded-xl bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 font-bold inline-flex items-center gap-1 cursor-pointer"
+              title="خروجی اکسل / CSV از لاگ‌های فیلترشده"
+            >
+              <Download className="w-3.5 h-3.5" />
+              خروجی CSV
+            </button>
           </div>
         </div>
         <div className="divide-y divide-[#E8EAEF] max-h-96 overflow-y-auto">

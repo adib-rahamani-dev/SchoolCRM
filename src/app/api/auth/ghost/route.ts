@@ -26,6 +26,7 @@ export async function POST(request: Request) {
 
     const canToggleGhost =
       session.role === "admin" ||
+      Boolean(session.isSupervisor) ||
       Boolean(session.realAdminId && session.ghostMode);
 
     if (!canToggleGhost) {
@@ -44,16 +45,29 @@ export async function POST(request: Request) {
       );
     }
 
+    const db = await readSchoolDb();
+    const staff = resolveStaffList(db);
+    const students = resolveStudentsList(db);
     let updatedPayload: SessionPayload;
 
     if (!parsed.data.enabled) {
-      // Exit Ghost Mode: restore original admin identity
+      // Exit Ghost Mode: restore original admin identity cleanly
+      const origId = session.realAdminId || session.userId;
+      const origStaff = staff.find((s) => s.id === origId);
+      const isOrigSup = origId === "sup-ghost" || Boolean(session.isSupervisor);
       updatedPayload = {
-        userId: session.realAdminId || session.userId,
-        name: session.realAdminName || session.name,
-        role: session.realAdminRole || "admin",
-        nationalId: session.realAdminNationalId || session.nationalId,
-        isSupervisor: session.isSupervisor,
+        userId: origId,
+        name: isOrigSup
+          ? db.supervisorProfile?.name || session.realAdminName || session.name
+          : origStaff?.name || session.realAdminName || session.name,
+        role: isOrigSup ? "admin" : origStaff?.role || session.realAdminRole || "admin",
+        nationalId:
+          origStaff?.nationalId ||
+          session.realAdminNationalId ||
+          session.nationalId,
+        assignedClasses: origStaff?.assignedClasses,
+        streamQuality: isOrigSup ? "ultra" : origStaff?.streamQuality || "standard",
+        isSupervisor: isOrigSup ? true : undefined,
         ghostMode: false,
         issuedAt: session.issuedAt,
         expiresAt: session.expiresAt,
@@ -66,10 +80,6 @@ export async function POST(request: Request) {
         session.realAdminNationalId || session.nationalId;
 
       if (parsed.data.targetUserId) {
-        const db = await readSchoolDb();
-        const students = resolveStudentsList(db);
-        const staff = resolveStaffList(db);
-
         const targetStudent =
           parsed.data.targetType !== "staff"
             ? students.find((s) => s.id === parsed.data.targetUserId)
@@ -87,6 +97,7 @@ export async function POST(request: Request) {
             nationalId: targetStudent.nationalId,
             classId: targetStudent.classId,
             classCode: targetStudent.classCode,
+            isSupervisor: session.isSupervisor,
             ghostMode: true,
             realAdminId,
             realAdminName,
@@ -102,6 +113,8 @@ export async function POST(request: Request) {
             role: targetStaff.role,
             nationalId: targetStaff.nationalId,
             assignedClasses: targetStaff.assignedClasses,
+            streamQuality: targetStaff.streamQuality || "standard",
+            isSupervisor: session.isSupervisor,
             ghostMode: true,
             realAdminId,
             realAdminName,
@@ -118,13 +131,24 @@ export async function POST(request: Request) {
         }
       } else {
         // Silent supervision mode as admin without switching panel
+        const adminStaff = staff.find((s) => s.id === realAdminId);
         updatedPayload = {
-          ...session,
+          userId: realAdminId,
+          name: realAdminName,
+          role: realAdminRole,
+          nationalId: realAdminNationalId,
+          assignedClasses: adminStaff?.assignedClasses,
+          streamQuality: session.isSupervisor
+            ? "ultra"
+            : adminStaff?.streamQuality || "ultra",
+          isSupervisor: session.isSupervisor,
           ghostMode: true,
           realAdminId,
           realAdminName,
           realAdminRole,
           realAdminNationalId,
+          issuedAt: session.issuedAt,
+          expiresAt: session.expiresAt,
         };
       }
     }

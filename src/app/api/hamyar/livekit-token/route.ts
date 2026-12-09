@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { hamyarFetch } from "@/lib/hamyar";
 import { readSchoolDb } from "@/lib/db";
-import { hasDbPermission } from "@/lib/rosterServer";
+import { hasDbPermission, resolveStaffList } from "@/lib/rosterServer";
 import { verifySessionToken } from "@/lib/security";
 
 const tokenRequestSchema = z.object({
@@ -29,7 +29,8 @@ export async function POST(request: Request) {
     }
 
     const db = await readSchoolDb();
-    if (!hasDbPermission(db, session.role, "access_classroom")) {
+    const isGhost = Boolean(session.ghostMode || session.isSupervisor);
+    if (!isGhost && !hasDbPermission(db, session.role, "access_classroom")) {
       return NextResponse.json(
         { ok: false, error: "دسترسی ورود به کلاس آنلاین برای نقش شما غیرفعال است." },
         { status: 403 }
@@ -48,6 +49,7 @@ export async function POST(request: Request) {
     const { roomId, ttlSeconds } = parsed.data;
     const roomMeta = db.onlineRoomMeta?.[roomId];
     if (
+      !isGhost &&
       roomMeta &&
       session.role !== "admin" &&
       !roomMeta.allowedRoles.includes(session.role)
@@ -62,12 +64,16 @@ export async function POST(request: Request) {
     let effectiveName = parsed.data.participantName;
     let effectiveUserId = parsed.data.externalUserId;
 
-    if (session.ghostMode || session.isSupervisor) {
-      effectiveName = "ناظر نامرئی";
-      effectiveUserId = "ghost-admin";
-    }
+    const staffMember = resolveStaffList(db).find((s) => s.id === session.userId);
+    const streamQuality = isGhost
+      ? "ultra"
+      : staffMember?.streamQuality || "standard";
 
-    if (session.role === "student") {
+    if (isGhost) {
+      effectiveName = "ناظر نامرئی";
+      effectiveUserId = `ghost-${session.realAdminId || session.userId}`;
+      effectiveRole = "attendee";
+    } else if (session.role === "student") {
       effectiveRole = "attendee";
       effectiveName = session.name;
       effectiveUserId = session.userId;
@@ -103,6 +109,7 @@ export async function POST(request: Request) {
         externalUserId: effectiveUserId,
         role: effectiveRole,
         ttlSeconds,
+        quality: streamQuality,
       }),
     });
 
@@ -118,6 +125,7 @@ export async function POST(request: Request) {
       livekitUrl: res.data.livekitUrl,
       livekitToken: res.data.livekitToken,
       roomName: res.data.roomName,
+      streamQuality,
     });
   } catch {
     return NextResponse.json(

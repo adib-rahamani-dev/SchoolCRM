@@ -6,10 +6,13 @@ import {
   cleanPlainText,
   getClientIpFromRequest,
   getSessionFromRequest,
+  getUserAgentFromRequest,
   hasDbPermission,
+  resolveAccessibleClassesForStaff,
   resolveAssignments,
   resolveAuditLogs,
   resolveClassesList,
+  resolveExamsList,
   resolveMaintenanceMode,
   resolveRolePermissions,
   resolveScheduleSlots,
@@ -33,11 +36,21 @@ const permissionKeyEnum = z.enum([
   "manage_teachers",
   "manage_students",
   "manage_announcements",
+  "manage_grades",
   "manage_maintenance_mode",
   "access_classroom",
 ]);
 
 const staffRoleEnum = z.enum(["admin", "deputy", "teacher"]);
+const qualityEnum = z.enum(["standard", "high", "ultra"]);
+
+const periodScheduleSchema = z.object({
+  id: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  label: z.string().min(1).max(40),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/),
+  graceMinutes: z.number().int().min(0).max(60),
+});
 
 const rosterActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -49,6 +62,7 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     phone: z.string().max(25).default("09120000000"),
     nationalId: z.string().min(4).max(30),
     assignedClasses: z.array(z.string().max(40)).optional(),
+    streamQuality: qualityEnum.optional(),
   }),
   z.object({
     action: z.literal("update_staff"),
@@ -61,6 +75,7 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     status: z.enum(["active", "on_leave"]).optional(),
     assignedClasses: z.array(z.string().max(40)).optional(),
     twoFactorEnabled: z.boolean().optional(),
+    streamQuality: qualityEnum.optional(),
   }),
   z.object({
     action: z.literal("delete_staff"),
@@ -81,6 +96,7 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     nationalId: z.string().min(4).max(30),
     classId: z.string().min(1).max(60),
     parentPhone: z.string().max(25).default("09120000000"),
+    studentPhone: z.string().max(25).optional(),
   }),
   z.object({
     action: z.literal("update_student"),
@@ -88,6 +104,12 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     name: z.string().min(2).max(80).optional(),
     classId: z.string().min(1).max(60).optional(),
     parentPhone: z.string().max(25).optional(),
+    studentPhone: z.string().max(25).optional(),
+    motherPhone: z.string().max(25).optional(),
+    homePhone: z.string().max(25).optional(),
+    address: z.string().max(300).optional(),
+    birthDate: z.string().max(40).optional(),
+    fieldOfStudy: z.string().max(60).optional(),
     gpa: z.number().min(0).max(20).optional(),
     disciplineScore: z.number().min(0).max(20).optional(),
     tuitionStatus: z.enum(["paid", "partial", "overdue"]).optional(),
@@ -171,12 +193,28 @@ const rosterActionSchema = z.discriminatedUnion("action", [
     welcomeBanner: z.string().max(300).default(""),
     allowStudentNameEdit: z.boolean().default(false),
     attendanceCheckIntervalMinutes: z.number().int().min(5).max(30).optional(),
+    minPresenceMinutes: z.number().int().min(5).max(120).optional(),
+    periodSchedules: z.array(periodScheduleSchema).length(4).optional(),
   }),
   z.object({
     action: z.literal("append_audit"),
     auditAction: z.string().min(2).max(120),
     details: z.string().min(2).max(500),
     severity: z.enum(["info", "warning", "critical"]).default("info"),
+    targetUserId: z.string().max(60).optional(),
+    category: z
+      .enum([
+        "auth",
+        "profile",
+        "exam",
+        "attendance",
+        "grade",
+        "security",
+        "admin",
+        "communication",
+        "class",
+      ])
+      .optional(),
   }),
   z.object({
     action: z.literal("clear_audit"),
@@ -248,22 +286,85 @@ export async function GET(request: Request) {
     );
   }
 
+  const url = new URL(request.url);
+  const userLogsFor = url.searchParams.get("userLogsFor");
+
   const db = await readSchoolDb();
   const classes = resolveClassesList(db);
   const scheduleSlots = resolveScheduleSlots(db);
   const assignments = resolveAssignments(db);
+  const allAuditLogs = resolveAuditLogs(db);
+  const exams = resolveExamsList(db);
+
+  if (userLogsFor) {
+    const canViewUserLogs =
+      session.role === "admin" ||
+      session.role === "deputy" ||
+      session.role === "teacher" ||
+      userLogsFor === session.userId;
+    if (!canViewUserLogs) {
+      return NextResponse.json(
+        { ok: false, error: "دسترسی به لاگ کاربر مجاز نیست." },
+        { status: 403 }
+      );
+    }
+    const staffMember = resolveStaffList(db).find((s) => s.id === userLogsFor);
+    const studentMember = resolveStudentsList(db).find((s) => s.id === userLogsFor);
+    const targetName = staffMember?.name || studentMember?.name || "";
+    const userLogs = allAuditLogs.filter(
+      (log) =>
+        log.actorId === userLogsFor ||
+        log.targetUserId === userLogsFor ||
+        (targetName &&
+          (log.actor === targetName || log.details.includes(targetName)))
+    );
+    return NextResponse.json({
+      ok: true,
+      userLogs: userLogs.slice(0, 150),
+    });
+  }
 
   if (session.role === "student") {
     const me = resolveStudentsList(db).find((s) => s.id === session.userId);
+    const myLogs = allAuditLogs
+      .filter(
+        (log) =>
+          log.actorId === session.userId ||
+          log.targetUserId === session.userId ||
+          (me && (log.actor === me.name || log.details.includes(me.name)))
+      )
+      .slice(0, 80);
+
     return NextResponse.json({
       ok: true,
       classes,
       scheduleSlots,
-      assignments,
+      assignments: assignments.filter(
+        (a) =>
+          !session.classCode ||
+          a.className.toLowerCase() === session.classCode.toLowerCase()
+      ),
+      exams: exams
+        .filter(
+          (e) =>
+            !session.classCode ||
+            e.className.toLowerCase() === session.classCode.toLowerCase()
+        )
+        .map((e) => ({
+          ...e,
+          questions: e.questions.map((q) => ({
+            id: q.id,
+            type: q.type,
+            prompt: q.prompt,
+            options: q.options,
+            points: q.points,
+          })),
+        })),
       schoolSettings: db.schoolSettings,
       rolePermissions: resolveRolePermissions(db),
       maintenanceMode: resolveMaintenanceMode(db),
       student: me || null,
+      myLogs,
     });
   }
 
@@ -283,7 +384,8 @@ export async function GET(request: Request) {
     classes,
     scheduleSlots,
     assignments,
-    auditLogs: resolveAuditLogs(db),
+    exams,
+    auditLogs: allAuditLogs,
     schoolSettings: db.schoolSettings,
     rolePermissions: resolveRolePermissions(db),
     maintenanceMode: resolveMaintenanceMode(db),
@@ -314,11 +416,11 @@ export async function POST(request: Request) {
     const data = parsed.data;
     const db = await readSchoolDb();
     const ip = getClientIpFromRequest(request);
+    const userAgent = getUserAgentFromRequest(request);
     const isAdmin = session.role === "admin";
     const isAdminOrDeputy =
       session.role === "admin" || session.role === "deputy";
 
-    // Granular RBAC Permission checks
     if (
       ["update_settings", "clear_audit", "update_role_permissions"].includes(
         data.action
@@ -347,7 +449,6 @@ export async function POST(request: Request) {
             { status: 403 }
           );
         }
-        // Non-admin with manage_teachers may only manage teachers, never admin/deputy
         if (data.action === "create_staff" && data.role !== "teacher") {
           return NextResponse.json(
             { ok: false, error: "شما فقط مجاز به مدیریت دبیران هستید." },
@@ -414,7 +515,8 @@ export async function POST(request: Request) {
 
     if (
       ["add_class_member", "remove_class_member"].includes(data.action) &&
-      !hasDbPermission(db, session.role, "manage_class_members")
+      !hasDbPermission(db, session.role, "manage_class_members") &&
+      !(session.role === "teacher" && hasDbPermission(db, "teacher", "create_class"))
     ) {
       return NextResponse.json(
         { ok: false, error: "دسترسی مدیریت اعضای کلاس برای نقش شما فعال نیست." },
@@ -472,6 +574,7 @@ export async function POST(request: Request) {
               ? data.assignedClasses.map(cleanPlainText)
               : ["همه"],
           twoFactorEnabled: true,
+          streamQuality: data.streamQuality || "standard",
         };
         db.customStaff = [member, ...db.customStaff];
         appendDbAuditLog(
@@ -480,7 +583,8 @@ export async function POST(request: Request) {
           "افزودن عضو جدید کادر",
           `${member.name} (${member.roleTitle}) به کادر مدرسه اضافه شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: member.id, category: "admin", userAgent }
         );
         break;
       }
@@ -520,15 +624,19 @@ export async function POST(request: Request) {
             .filter(Boolean);
         if (data.twoFactorEnabled !== undefined)
           nextOverride.twoFactorEnabled = data.twoFactorEnabled;
+        if (data.streamQuality !== undefined)
+          nextOverride.streamQuality = data.streamQuality;
 
         db.staffOverrides[data.id] = nextOverride;
 
-        // If admin edited their own staff record, refresh their session payload
         if (session.userId === data.id) {
           updatedSelfSession = {
             ...session,
             name: newName,
             role: nextOverride.role || session.role,
+            assignedClasses:
+              nextOverride.assignedClasses || session.assignedClasses,
+            streamQuality: nextOverride.streamQuality || session.streamQuality,
           };
         }
 
@@ -536,9 +644,12 @@ export async function POST(request: Request) {
           db,
           session,
           "ویرایش مشخصات کادر",
-          `مشخصات «${target.name}» به «${newName}» بروزرسانی شد.`,
+          `مشخصات «${target.name}» به «${newName}» بروزرسانی شد${
+            data.streamQuality ? ` (کیفیت پخش: ${data.streamQuality})` : ""
+          }.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "profile", userAgent }
         );
         break;
       }
@@ -568,7 +679,8 @@ export async function POST(request: Request) {
           "حذف عضو کادر",
           `${target.name} از فهرست کادر مدرسه حذف شد.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "admin", userAgent }
         );
         break;
       }
@@ -589,7 +701,8 @@ export async function POST(request: Request) {
           "بازنشانی رمز عبور کادر",
           `رمز عبور «${target.name}» به کد پرسنلی بازنشانی شد.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "security", userAgent }
         );
         break;
       }
@@ -610,7 +723,8 @@ export async function POST(request: Request) {
           "تغییر رمز عبور کادر",
           `رمز عبور «${target.name}» توسط مدیر تغییر یافت.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "security", userAgent }
         );
         break;
       }
@@ -635,7 +749,8 @@ export async function POST(request: Request) {
           className: cls.title,
           grade: cls.grade,
           parentPhone: cleanPlainText(data.parentPhone) || "09120000000",
-          gpa: 18.5,
+          studentPhone: data.studentPhone ? cleanPlainText(data.studentPhone) : undefined,
+          gpa: 0,
           attendanceRate: 100,
           disciplineScore: 20,
           tuitionStatus: "paid",
@@ -648,7 +763,8 @@ export async function POST(request: Request) {
           "ثبت‌نام دانش‌آموز جدید",
           `${student.name} در کلاس ${cls.code} ثبت‌نام شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: student.id, category: "admin", userAgent }
         );
         break;
       }
@@ -666,6 +782,18 @@ export async function POST(request: Request) {
         if (data.name !== undefined) next.name = cleanPlainText(data.name);
         if (data.parentPhone !== undefined)
           next.parentPhone = cleanPlainText(data.parentPhone);
+        if (data.studentPhone !== undefined)
+          next.studentPhone = cleanPlainText(data.studentPhone);
+        if (data.motherPhone !== undefined)
+          next.motherPhone = cleanPlainText(data.motherPhone);
+        if (data.homePhone !== undefined)
+          next.homePhone = cleanPlainText(data.homePhone);
+        if (data.address !== undefined)
+          next.address = cleanPlainText(data.address);
+        if (data.birthDate !== undefined)
+          next.birthDate = cleanPlainText(data.birthDate);
+        if (data.fieldOfStudy !== undefined)
+          next.fieldOfStudy = cleanPlainText(data.fieldOfStudy);
         if (data.gpa !== undefined) next.gpa = data.gpa;
         if (data.disciplineScore !== undefined)
           next.disciplineScore = data.disciplineScore;
@@ -689,7 +817,8 @@ export async function POST(request: Request) {
           "بروزرسانی پرونده دانش‌آموز",
           `مشخصات «${next.name || target.name}» ویرایش و ذخیره شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "profile", userAgent }
         );
         break;
       }
@@ -713,7 +842,8 @@ export async function POST(request: Request) {
           "حذف پرونده دانش‌آموز",
           `پرونده «${target.name}» حذف شد.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "admin", userAgent }
         );
         break;
       }
@@ -734,7 +864,8 @@ export async function POST(request: Request) {
           "بازنشانی رمز دانش‌آموز",
           `رمز عبور «${target.name}» به کد ملی بازنشانی شد.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "security", userAgent }
         );
         break;
       }
@@ -755,7 +886,8 @@ export async function POST(request: Request) {
           "تغییر رمز عبور دانش‌آموز",
           `رمز عبور «${target.name}» تغییر یافت.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, targetUserId: target.id, category: "security", userAgent }
         );
         break;
       }
@@ -768,32 +900,68 @@ export async function POST(request: Request) {
           title: code,
           grade: cleanPlainText(data.grade),
           field: cleanPlainText(data.field),
-          homeroomTeacher: cleanPlainText(data.homeroomTeacher),
+          homeroomTeacher:
+            session.role === "teacher"
+              ? session.name
+              : cleanPlainText(data.homeroomTeacher),
+          ownerId: session.userId,
           studentCount: 0,
           capacity: data.capacity,
           roomNumber: cleanPlainText(data.roomNumber || `کلاس ${code}`),
-          avgGpa: 18.5,
+          avgGpa: 0,
           attendanceRate: 100,
         };
         db.customClasses = [cls, ...db.customClasses];
+
+        // If created by a teacher, automatically assign this class to them!
+        if (session.role === "teacher") {
+          const me = resolveStaffList(db).find((s) => s.id === session.userId);
+          if (me) {
+            const cleanExisting = me.assignedClasses.filter(
+              (c) => !/^\d+\s*کلاس$/.test(c) && c !== "کادر"
+            );
+            const updatedClasses = Array.from(new Set([...cleanExisting, cls.code]));
+            db.staffOverrides[me.id] = {
+              ...(db.staffOverrides[me.id] || {}),
+              assignedClasses: updatedClasses,
+            };
+            updatedSelfSession = {
+              ...session,
+              assignedClasses: updatedClasses,
+            };
+          }
+        }
+
         appendDbAuditLog(
           db,
           session,
           "ایجاد کلاس جدید",
           `کلاس ${cls.title} (پایه ${cls.grade}) ایجاد شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
 
       case "update_class": {
-        const target = resolveClassesList(db).find((c) => c.id === data.id);
+        const allClasses = resolveClassesList(db);
+        const target = allClasses.find((c) => c.id === data.id);
         if (!target) {
           return NextResponse.json(
             { ok: false, error: "کلاس یافت نشد." },
             { status: 404 }
           );
+        }
+        if (session.role === "teacher") {
+          const me = resolveStaffList(db).find((s) => s.id === session.userId);
+          const accessible = resolveAccessibleClassesForStaff(me, allClasses);
+          if (!accessible.some((c) => c.id === target.id)) {
+            return NextResponse.json(
+              { ok: false, error: "شما فقط مجاز به ویرایش کلاس‌های خود هستید." },
+              { status: 403 }
+            );
+          }
         }
         const prev = db.classOverrides[data.id] || {};
         const next: Partial<SchoolClass> = { ...prev };
@@ -817,17 +985,25 @@ export async function POST(request: Request) {
           "ویرایش مشخصات کلاس",
           `کلاس «${target.title}» بروزرسانی شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
 
       case "delete_class": {
-        const target = resolveClassesList(db).find((c) => c.id === data.id);
+        const allClasses = resolveClassesList(db);
+        const target = allClasses.find((c) => c.id === data.id);
         if (!target) {
           return NextResponse.json(
             { ok: false, error: "کلاس یافت نشد." },
             { status: 404 }
+          );
+        }
+        if (session.role === "teacher" && target.ownerId !== session.userId) {
+          return NextResponse.json(
+            { ok: false, error: "شما فقط می‌توانید کلاس‌هایی که خودتان ساخته‌اید حذف کنید." },
+            { status: 403 }
           );
         }
         db.customClasses = db.customClasses.filter((c) => c.id !== data.id);
@@ -841,7 +1017,8 @@ export async function POST(request: Request) {
           "حذف کلاس",
           `کلاس «${target.title}» حذف شد.`,
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
@@ -855,11 +1032,16 @@ export async function POST(request: Request) {
           );
         }
         const currentSlots = [...resolveScheduleSlots(db)];
+        const configuredPeriod = db.schoolSettings.periodSchedules?.find(
+          (p) => p.id === data.period
+        );
         const slotObj: ScheduleSlot = {
           id: data.id || `sch-${Date.now()}`,
           day: data.day,
           period: data.period,
-          timeRange: PERIOD_TIME_MAP[data.period],
+          timeRange: configuredPeriod
+            ? `${configuredPeriod.startTime} - ${configuredPeriod.endTime}`
+            : PERIOD_TIME_MAP[data.period],
           classId: cls.id,
           className: cls.title,
           subject: cleanPlainText(data.subject),
@@ -885,7 +1067,8 @@ export async function POST(request: Request) {
           "بروزرسانی برنامه هفتگی",
           `${slotObj.subject} (${slotObj.day} زنگ ${slotObj.period}) برای کلاس ${slotObj.className} ذخیره شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
@@ -899,7 +1082,8 @@ export async function POST(request: Request) {
           "حذف زنگ از برنامه هفتگی",
           `یک زنگ کلاسی از برنامه هفتگی حذف شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
@@ -923,7 +1107,8 @@ export async function POST(request: Request) {
           "ثبت تکلیف جدید",
           `تکلیف «${item.title}» برای کلاس ${item.className} ثبت شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "class", userAgent }
         );
         break;
       }
@@ -965,14 +1150,21 @@ export async function POST(request: Request) {
             data.attendanceCheckIntervalMinutes ??
             db.schoolSettings.attendanceCheckIntervalMinutes ??
             10,
+          minPresenceMinutes:
+            data.minPresenceMinutes ??
+            db.schoolSettings.minPresenceMinutes ??
+            30,
+          periodSchedules:
+            data.periodSchedules ?? db.schoolSettings.periodSchedules,
         };
         appendDbAuditLog(
           db,
           session,
           "بروزرسانی تنظیمات مدرسه",
-          `تنظیمات عمومی سامانه (${db.schoolSettings.schoolName} - ${db.schoolSettings.academicYear}) ذخیره شد.`,
+          `تنظیمات عمومی سامانه و زمان‌بندی زنگ‌ها (${db.schoolSettings.schoolName}) ذخیره شد.`,
           "info",
-          ip
+          ip,
+          { actorId: session.userId, category: "admin", userAgent }
         );
         break;
       }
@@ -984,7 +1176,13 @@ export async function POST(request: Request) {
           cleanPlainText(data.auditAction),
           cleanPlainText(data.details),
           data.severity,
-          ip
+          ip,
+          {
+            actorId: session.userId,
+            targetUserId: data.targetUserId,
+            category: data.category || "security",
+            userAgent,
+          }
         );
         break;
       }
@@ -1007,7 +1205,8 @@ export async function POST(request: Request) {
           "بروزرسانی ماتریس نقش‌ها و دسترسی‌ها",
           "تنظیمات دسترسی نقش‌های کاربری توسط مدیر کل بروزرسانی شد.",
           "warning",
-          ip
+          ip,
+          { actorId: session.userId, category: "security", userAgent }
         );
         break;
       }
@@ -1044,7 +1243,8 @@ export async function POST(request: Request) {
             "افزودن دانش‌آموز به کلاس",
             `«${target.name}» به کلاس ${cls.code} اضافه شد.`,
             "info",
-            ip
+            ip,
+            { actorId: session.userId, targetUserId: target.id, category: "class", userAgent }
           );
         } else {
           const target = resolveStaffList(db).find(
@@ -1057,7 +1257,7 @@ export async function POST(request: Request) {
             );
           }
           const currentClasses = target.assignedClasses.filter(
-            (c) => c !== "همه"
+            (c) => c !== "همه" && c !== "همه کلاس‌ها" && !/^\d+\s*کلاس$/.test(c) && c !== "کادر"
           );
           const updatedClasses = currentClasses.includes(cls.code)
             ? currentClasses
@@ -1073,7 +1273,8 @@ export async function POST(request: Request) {
             "افزودن دبیر به کلاس",
             `«${target.name}» به کلاس ${cls.code} اختصاص داده شد.`,
             "info",
-            ip
+            ip,
+            { actorId: session.userId, targetUserId: target.id, category: "class", userAgent }
           );
         }
         break;
@@ -1110,7 +1311,8 @@ export async function POST(request: Request) {
             "حذف دانش‌آموز از کلاس",
             `«${target.name}» از کلاس ${cls.code} خارج شد.`,
             "warning",
-            ip
+            ip,
+            { actorId: session.userId, targetUserId: target.id, category: "class", userAgent }
           );
         } else {
           const target = resolveStaffList(db).find(
@@ -1136,7 +1338,8 @@ export async function POST(request: Request) {
             "حذف دبیر از کلاس",
             `«${target.name}» از کلاس ${cls.code} حذف شد.`,
             "warning",
-            ip
+            ip,
+            { actorId: session.userId, targetUserId: target.id, category: "class", userAgent }
           );
         }
         break;
@@ -1161,6 +1364,7 @@ export async function POST(request: Request) {
       classes: resolveClassesList(db),
       scheduleSlots: resolveScheduleSlots(db),
       assignments: resolveAssignments(db),
+      exams: resolveExamsList(db),
       auditLogs: resolveAuditLogs(db),
       schoolSettings: db.schoolSettings,
       rolePermissions: resolveRolePermissions(db),

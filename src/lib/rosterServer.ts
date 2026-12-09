@@ -1,6 +1,7 @@
 import {
   ASSIGNMENTS,
   INITIAL_AUDIT_LOGS,
+  ONLINE_EXAMS,
   SCHEDULE_SLOTS,
   SCHOOL_CLASSES,
   STAFF_MEMBERS,
@@ -11,6 +12,7 @@ import {
   DEFAULT_GRANULAR_PERMISSIONS,
   hasGranularPermission,
   verifySessionToken,
+  type AuditCategory,
   type AuditEvent,
   type PermissionKey,
   type RolePermissionsConfig,
@@ -21,6 +23,7 @@ import {
   DEFAULT_MAINTENANCE_MODE,
   type AssignmentItem,
   type MaintenanceModeConfig,
+  type OnlineExam,
   type ScheduleSlot,
   type SchoolClass,
   type StaffMember,
@@ -38,6 +41,10 @@ export function getClientIpFromRequest(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) return forwarded.split(",")[0]?.trim() || "127.0.0.1";
   return request.headers.get("x-real-ip") || "127.0.0.1";
+}
+
+export function getUserAgentFromRequest(request: Request): string {
+  return (request.headers.get("user-agent") || "").slice(0, 120);
 }
 
 export function cleanPlainText(value: string): string {
@@ -73,6 +80,68 @@ export function resolveClassesList(db: SchoolDbData): SchoolClass[] {
     .map((c) => {
       const ov = db.classOverrides[c.id];
       return ov ? { ...c, ...ov, id: c.id } : c;
+    });
+  return merged;
+}
+
+/** Resolves which classes a staff member (especially teacher) owns/can access */
+export function resolveAccessibleClassesForStaff(
+  staffMember: Pick<StaffMember, "id" | "name" | "role" | "assignedClasses"> | null | undefined,
+  allClasses: SchoolClass[]
+): SchoolClass[] {
+  if (!staffMember) return [];
+  if (staffMember.role === "admin" || staffMember.role === "deputy") {
+    return allClasses;
+  }
+  const assigned = staffMember.assignedClasses || [];
+  if (
+    assigned.some(
+      (c) => c === "همه" || c === "همه کلاس‌ها" || c === "*"
+    )
+  ) {
+    return allClasses;
+  }
+  const normalizedCodes = new Set(assigned.map((c) => c.trim().toLowerCase()));
+  return allClasses.filter(
+    (cls) =>
+      cls.ownerId === staffMember.id ||
+      cls.homeroomTeacher === staffMember.name ||
+      normalizedCodes.has(cls.code.toLowerCase()) ||
+      normalizedCodes.has(cls.title.toLowerCase())
+  );
+}
+
+export function computeEffectiveExamStatus(
+  exam: OnlineExam,
+  nowMs = Date.now()
+): "active" | "upcoming" | "completed" {
+  if (exam.status === "completed") return "completed";
+  if (exam.startsAt) {
+    const startMs = new Date(exam.startsAt).getTime();
+    if (!Number.isNaN(startMs) && nowMs < startMs) return "upcoming";
+  }
+  if (exam.endsAt) {
+    const endMs = new Date(exam.endsAt).getTime();
+    if (!Number.isNaN(endMs) && nowMs > endMs) return "completed";
+  }
+  return exam.status;
+}
+
+export function resolveExamsList(db: SchoolDbData): OnlineExam[] {
+  const deleted = new Set(db.deletedExamIds || []);
+  const overrides = db.examOverrides || {};
+  const merged = [...db.customExams, ...ONLINE_EXAMS]
+    .filter((ex) => !deleted.has(ex.id))
+    .map((ex) => {
+      const ov = overrides[ex.id];
+      const combined = ov ? { ...ex, ...ov, id: ex.id } : ex;
+      const effectiveStatus = computeEffectiveExamStatus(combined);
+      const count = db.examResults.filter((r) => r.examId === combined.id).length;
+      return {
+        ...combined,
+        status: effectiveStatus,
+        participantsCount: Math.max(combined.participantsCount || 0, count),
+      };
     });
   return merged;
 }
@@ -119,27 +188,44 @@ export function appendDbAuditLog(
   action: string,
   details: string,
   severity: "info" | "warning" | "critical" = "info",
-  ip = "127.0.0.1"
+  ip = "127.0.0.1",
+  meta?: {
+    actorId?: string;
+    actorName?: string;
+    actorRole?: UserRole | "system";
+    targetUserId?: string;
+    category?: AuditCategory;
+    userAgent?: string;
+  }
 ): void {
   if (session?.isSupervisor || session?.ghostMode) return;
+  const now = new Date();
   const nowStr = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
+    timeZone: "Asia/Tehran",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date());
+    second: "2-digit",
+    hour12: false,
+  }).format(now);
 
   const existing = resolveAuditLogs(db);
   const entry: AuditEvent = {
     id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: nowStr,
-    actor: session?.name || "سیستم",
-    role: session?.role || "system",
+    isoTimestamp: now.toISOString(),
+    actor: meta?.actorName || session?.name || "سیستم",
+    actorId: meta?.actorId || session?.userId,
+    targetUserId: meta?.targetUserId,
+    role: meta?.actorRole || session?.role || "system",
+    category: meta?.category || "admin",
     action,
     ip,
+    userAgent: meta?.userAgent,
     severity,
     details,
   };
-  db.auditLogs = [entry, ...existing].slice(0, 200);
+  db.auditLogs = [entry, ...existing].slice(0, 1000);
 }

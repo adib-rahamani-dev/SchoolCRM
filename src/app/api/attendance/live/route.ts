@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { readSchoolDb } from "@/lib/db";
-import { getSessionFromRequest } from "@/lib/rosterServer";
+import { readSchoolDb, writeSchoolDb } from "@/lib/db";
+import {
+  appendDbAuditLog,
+  getClientIpFromRequest,
+  getSessionFromRequest,
+  getUserAgentFromRequest,
+} from "@/lib/rosterServer";
 import {
   normalizeAndEnrichLiveRecords,
   readLiveAttendanceRecords,
@@ -10,6 +15,7 @@ import {
   type LiveAttendanceRecord,
 } from "@/lib/liveAttendanceServer";
 import {
+  computeLateMinutes,
   detectTehranPeriod,
   getTehranDateKey,
   getTehranTimeString,
@@ -71,10 +77,12 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     ok: true,
-    records: filtered.slice(0, 200),
+    records: filtered.slice(0, 300),
     serverNow: Date.now(),
     tehranDate: getTehranDateKey(),
-    activePeriod: detectTehranPeriod()?.id ?? null,
+    activePeriod:
+      detectTehranPeriod(null, db.schoolSettings.periodSchedules)?.id ?? null,
+    periodSchedules: db.schoolSettings.periodSchedules,
   });
 }
 
@@ -101,7 +109,8 @@ export async function POST(request: Request) {
 
     const nowIso = new Date().toISOString();
     const tehranDate = getTehranDateKey(nowIso);
-    const activePeriod = detectTehranPeriod(nowIso)?.id ?? null;
+    const periodConfigs = db.schoolSettings.periodSchedules;
+    const activePeriod = detectTehranPeriod(nowIso, periodConfigs)?.id ?? null;
     const identity = resolveParticipantIdentity(
       db,
       parsed.data.participantId,
@@ -111,13 +120,14 @@ export async function POST(request: Request) {
     );
 
     if (parsed.data.action === "enter") {
-      // Deduplicate: reuse existing active/offline record for same room & participant today
+      // Deduplicate: reuse existing active/offline record for same room & participant today & same period
       const existingIdx = records.findIndex(
         (r) =>
           r.roomId === parsed.data.roomId &&
           r.participantId === parsed.data.participantId &&
           r.status !== "completed" &&
-          (r.tehranDate || getTehranDateKey(r.enteredAt)) === tehranDate
+          (r.tehranDate || getTehranDateKey(r.enteredAt)) === tehranDate &&
+          (r.period ?? null) === activePeriod
       );
 
       if (existingIdx !== -1) {
@@ -150,6 +160,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true, record: records[existingIdx] });
       }
 
+      const lateMinutes = computeLateMinutes(nowIso, activePeriod, periodConfigs);
       const newRecord: LiveAttendanceRecord = {
         id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         roomId: parsed.data.roomId,
@@ -163,6 +174,7 @@ export async function POST(request: Request) {
         lastSeenAt: nowIso,
         exitedAt: null,
         durationSeconds: 0,
+        lateMinutes,
         status: "in_class",
         pingMs: parsed.data.pingMs,
         rttMs: parsed.data.rttMs,
@@ -175,8 +187,28 @@ export async function POST(request: Request) {
         verifications: [],
       };
 
-      const updated = [newRecord, ...records].slice(0, 500);
+      const updated = [newRecord, ...records].slice(0, 600);
       await writeLiveAttendanceRecords(updated);
+
+      appendDbAuditLog(
+        db,
+        session,
+        "ورود به کلاس آنلاین",
+        `${identity.name} وارد کلاس «${parsed.data.roomTitle}» شد${
+          lateMinutes > 0 ? ` (${lateMinutes} دقیقه تاخیر)` : ""
+        }.`,
+        lateMinutes > 0 ? "warning" : "info",
+        getClientIpFromRequest(request),
+        {
+          actorId: parsed.data.participantId,
+          actorName: identity.name,
+          targetUserId: parsed.data.participantId,
+          category: "attendance",
+          userAgent: getUserAgentFromRequest(request),
+        }
+      );
+      await writeSchoolDb(db).catch(() => {});
+
       return NextResponse.json({ ok: true, record: newRecord });
     }
 
@@ -255,6 +287,26 @@ export async function POST(request: Request) {
     };
 
     await writeLiveAttendanceRecords(records);
+
+    appendDbAuditLog(
+      db,
+      session,
+      "خروج از کلاس آنلاین",
+      `${identity.name} از کلاس «${target.roomTitle}» خارج شد (مدت حضور: ${Math.round(
+        durationSeconds / 60
+      )} دقیقه).`,
+      "info",
+      getClientIpFromRequest(request),
+      {
+        actorId: parsed.data.participantId,
+        actorName: identity.name,
+        targetUserId: parsed.data.participantId,
+        category: "attendance",
+        userAgent: getUserAgentFromRequest(request),
+      }
+    );
+    await writeSchoolDb(db).catch(() => {});
+
     return NextResponse.json({ ok: true, record: records[idx] });
   } catch {
     return NextResponse.json(

@@ -1,7 +1,18 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { readSchoolDb, writeSchoolDb } from "@/lib/db";
-import { getSessionFromRequest, hasDbPermission } from "@/lib/rosterServer";
+import { readSchoolDb, writeSchoolDb, type StudentSubjectScore } from "@/lib/db";
+import {
+  appendDbAuditLog,
+  cleanPlainText,
+  getClientIpFromRequest,
+  getSessionFromRequest,
+  getUserAgentFromRequest,
+  hasDbPermission,
+  resolveAccessibleClassesForStaff,
+  resolveClassesList,
+  resolveStaffList,
+  resolveStudentsList,
+} from "@/lib/rosterServer";
 import { dispatchParentSms } from "@/lib/sms";
 
 const alertSchema = z.object({
@@ -39,6 +50,28 @@ const scoreSchema = z.object({
   midterm: z.number().min(0).max(20),
   finalExam: z.number().min(0).max(20),
   continuous: z.number().min(0).max(20),
+  term: z.enum(["term1", "term2", "final"]).optional(),
+  note: z.string().max(300).optional(),
+});
+
+const bulkScoresSchema = z.object({
+  type: z.literal("bulk_scores"),
+  subjectId: z.string().min(1).max(60),
+  subjectTitle: z.string().min(1).max(100),
+  coefficient: z.number().int().min(1).max(10),
+  term: z.enum(["term1", "term2", "final"]).default("term1"),
+  entries: z
+    .array(
+      z.object({
+        studentId: z.string().min(1).max(60),
+        midterm: z.number().min(0).max(20),
+        finalExam: z.number().min(0).max(20),
+        continuous: z.number().min(0).max(20),
+        note: z.string().max(300).optional(),
+      })
+    )
+    .min(1)
+    .max(120),
 });
 
 const smsConfigSchema = z.object({
@@ -47,11 +80,51 @@ const smsConfigSchema = z.object({
   senderNumber: z.string().max(30).default(""),
 });
 
-export async function GET() {
+function recomputeStudentGpa(
+  db: Awaited<ReturnType<typeof readSchoolDb>>,
+  studentId: string
+) {
+  const scores = db.studentScores.filter((s) => s.studentId === studentId);
+  if (scores.length === 0) return;
+  const totalCoeff = scores.reduce((sum, s) => sum + s.coefficient, 0);
+  const weighted = scores.reduce((sum, s) => sum + s.total * s.coefficient, 0);
+  const avg = Number((weighted / Math.max(totalCoeff, 1)).toFixed(2));
+  db.studentOverrides[studentId] = {
+    ...(db.studentOverrides[studentId] || {}),
+    gpa: avg,
+  };
+}
+
+export async function GET(request: Request) {
+  const session = getSessionFromRequest(request);
   const db = await readSchoolDb();
+  const students = resolveStudentsList(db);
+  const studentMap = new Map(students.map((s) => [s.id, s]));
+
+  const enrichedResults = db.examResults.map((r) => {
+    const st = studentMap.get(r.studentId);
+    return {
+      ...r,
+      studentName: st?.name || r.studentName || r.studentId,
+      classCode: st?.classCode || r.classCode || "—",
+    };
+  });
+
+  if (session?.role === "student") {
+    return NextResponse.json({
+      ok: true,
+      examResults: enrichedResults.filter((r) => r.studentId === session.userId),
+      parentAlerts: [],
+      announcements: db.announcements,
+      subjects: db.subjects,
+      studentScores: db.studentScores.filter((s) => s.studentId === session.userId),
+      smsConfig: { provider: db.smsConfig.provider, senderNumber: "", apiKeySet: false },
+    });
+  }
+
   return NextResponse.json({
     ok: true,
-    examResults: db.examResults,
+    examResults: enrichedResults,
     parentAlerts: db.parentAlerts,
     announcements: db.announcements,
     subjects: db.subjects,
@@ -62,10 +135,12 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const session = getSessionFromRequest(request);
     const body = await request.json();
+    const ip = getClientIpFromRequest(request);
+    const userAgent = getUserAgentFromRequest(request);
 
     if (body?.type === "announcement") {
-      const session = getSessionFromRequest(request);
       if (!session) {
         return NextResponse.json(
           { ok: false, error: "احراز هویت انجام نشده است." },
@@ -88,8 +163,8 @@ export async function POST(request: Request) {
       }
       const announcement = {
         id: `ann-${Date.now()}`,
-        title: parsed.data.title,
-        body: parsed.data.body,
+        title: cleanPlainText(parsed.data.title),
+        body: cleanPlainText(parsed.data.body),
         targetClass: parsed.data.targetClass,
         priority: parsed.data.priority,
         author:
@@ -99,11 +174,26 @@ export async function POST(request: Request) {
         createdAt: new Date().toISOString(),
       };
       db.announcements = [announcement, ...db.announcements].slice(0, 100);
+      appendDbAuditLog(
+        db,
+        session,
+        "انتشار اطلاعیه",
+        `اطلاعیه «${announcement.title}» ثبت شد.`,
+        "info",
+        ip,
+        { actorId: session.userId, category: "communication", userAgent }
+      );
       await writeSchoolDb(db);
       return NextResponse.json({ ok: true, announcement });
     }
 
     if (body?.type === "subject") {
+      if (!session || (session.role !== "admin" && session.role !== "deputy")) {
+        return NextResponse.json(
+          { ok: false, error: "فقط مدیر یا معاون مجاز به تعریف درس است." },
+          { status: 403 }
+        );
+      }
       const parsed = subjectSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -114,11 +204,11 @@ export async function POST(request: Request) {
       const db = await readSchoolDb();
       const subject = {
         id: `sub-${Date.now()}`,
-        title: parsed.data.title,
-        code: parsed.data.code.toUpperCase(),
+        title: cleanPlainText(parsed.data.title),
+        code: cleanPlainText(parsed.data.code).toUpperCase(),
         coefficient: parsed.data.coefficient,
-        grade: parsed.data.grade,
-        teacherName: parsed.data.teacherName,
+        grade: cleanPlainText(parsed.data.grade),
+        teacherName: cleanPlainText(parsed.data.teacherName),
       };
       db.subjects = [subject, ...db.subjects];
       await writeSchoolDb(db);
@@ -126,6 +216,22 @@ export async function POST(request: Request) {
     }
 
     if (body?.type === "score") {
+      if (!session || session.role === "student") {
+        return NextResponse.json(
+          { ok: false, error: "فقط دبیر، معاون یا مدیر مجاز به ثبت نمره است." },
+          { status: 403 }
+        );
+      }
+      const db = await readSchoolDb();
+      if (
+        session.role === "teacher" &&
+        !hasDbPermission(db, "teacher", "manage_grades")
+      ) {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی ثبت نمره برای دبیران غیرفعال است." },
+          { status: 403 }
+        );
+      }
       const parsed = scoreSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -133,7 +239,26 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const db = await readSchoolDb();
+
+      const students = resolveStudentsList(db);
+      const student = students.find((s) => s.id === parsed.data.studentId);
+      if (session.role === "teacher" && student) {
+        const me = resolveStaffList(db).find((s) => s.id === session.userId);
+        const accessible = resolveAccessibleClassesForStaff(
+          me,
+          resolveClassesList(db)
+        );
+        if (
+          accessible.length > 0 &&
+          !accessible.some((c) => c.code === student.classCode)
+        ) {
+          return NextResponse.json(
+            { ok: false, error: "شما فقط می‌توانید نمرات کلاس‌های خودتان را ثبت کنید." },
+            { status: 403 }
+          );
+        }
+      }
+
       const total = Number(
         (
           parsed.data.midterm * 0.25 +
@@ -141,15 +266,19 @@ export async function POST(request: Request) {
           parsed.data.continuous * 0.2
         ).toFixed(2)
       );
-      const newScore = {
+      const newScore: StudentSubjectScore = {
         studentId: parsed.data.studentId,
         subjectId: parsed.data.subjectId,
-        subjectTitle: parsed.data.subjectTitle,
+        subjectTitle: cleanPlainText(parsed.data.subjectTitle),
         coefficient: parsed.data.coefficient,
         midterm: parsed.data.midterm,
         finalExam: parsed.data.finalExam,
         continuous: parsed.data.continuous,
         total,
+        term: parsed.data.term || "term1",
+        note: parsed.data.note ? cleanPlainText(parsed.data.note) : undefined,
+        gradedBy: session.ghostMode ? "مدیریت سامانه" : session.name,
+        updatedAt: new Date().toISOString(),
       };
       const idx = db.studentScores.findIndex(
         (s) =>
@@ -161,11 +290,112 @@ export async function POST(request: Request) {
       } else {
         db.studentScores.push(newScore);
       }
+      recomputeStudentGpa(db, newScore.studentId);
+
+      appendDbAuditLog(
+        db,
+        session,
+        "ثبت / ویرایش نمره در کارنامه",
+        `نمره درس «${newScore.subjectTitle}» برای «${student?.name || newScore.studentId}» برابر ${total} ثبت شد.`,
+        "info",
+        ip,
+        {
+          actorId: session.userId,
+          targetUserId: newScore.studentId,
+          category: "grade",
+          userAgent,
+        }
+      );
+
       await writeSchoolDb(db);
       return NextResponse.json({ ok: true, score: newScore });
     }
 
+    if (body?.type === "bulk_scores") {
+      if (!session || session.role === "student") {
+        return NextResponse.json(
+          { ok: false, error: "فقط دبیر یا مدیر مجاز به ثبت نمره گروهی است." },
+          { status: 403 }
+        );
+      }
+      const db = await readSchoolDb();
+      if (
+        session.role === "teacher" &&
+        !hasDbPermission(db, "teacher", "manage_grades")
+      ) {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی ثبت نمره برای دبیران غیرفعال است." },
+          { status: 403 }
+        );
+      }
+      const parsed = bulkScoresSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { ok: false, error: "مقادیر نمرات گروهی نامعتبر است (۰ تا ۲۰)." },
+          { status: 400 }
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const savedScores: StudentSubjectScore[] = [];
+      for (const entry of parsed.data.entries) {
+        const total = Number(
+          (
+            entry.midterm * 0.25 +
+            entry.finalExam * 0.55 +
+            entry.continuous * 0.2
+          ).toFixed(2)
+        );
+        const rec: StudentSubjectScore = {
+          studentId: entry.studentId,
+          subjectId: parsed.data.subjectId,
+          subjectTitle: cleanPlainText(parsed.data.subjectTitle),
+          coefficient: parsed.data.coefficient,
+          midterm: entry.midterm,
+          finalExam: entry.finalExam,
+          continuous: entry.continuous,
+          total,
+          term: parsed.data.term,
+          note: entry.note ? cleanPlainText(entry.note) : undefined,
+          gradedBy: session.ghostMode ? "مدیریت سامانه" : session.name,
+          updatedAt: nowIso,
+        };
+        const idx = db.studentScores.findIndex(
+          (s) => s.studentId === rec.studentId && s.subjectId === rec.subjectId
+        );
+        if (idx >= 0) {
+          db.studentScores[idx] = rec;
+        } else {
+          db.studentScores.push(rec);
+        }
+        recomputeStudentGpa(db, rec.studentId);
+        savedScores.push(rec);
+      }
+
+      appendDbAuditLog(
+        db,
+        session,
+        "ثبت نمره گروهی کلاس",
+        `${savedScores.length} نمره برای درس «${parsed.data.subjectTitle}» ثبت شد.`,
+        "info",
+        ip,
+        { actorId: session.userId, category: "grade", userAgent }
+      );
+      await writeSchoolDb(db);
+      return NextResponse.json({
+        ok: true,
+        savedCount: savedScores.length,
+        studentScores: db.studentScores,
+      });
+    }
+
     if (body?.type === "sms_config") {
+      if (!session || session.role !== "admin") {
+        return NextResponse.json(
+          { ok: false, error: "فقط مدیر کل مجاز است." },
+          { status: 403 }
+        );
+      }
       const parsed = smsConfigSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -210,6 +440,20 @@ export async function POST(request: Request) {
     };
 
     db.parentAlerts = [alert, ...db.parentAlerts].slice(0, 200);
+    appendDbAuditLog(
+      db,
+      session,
+      "ارسال اطلاعیه / هشدار به ولی",
+      `هشدار برای ولی «${parsed.data.studentName}»: ${parsed.data.reason}`,
+      "warning",
+      ip,
+      {
+        actorId: session?.userId,
+        targetUserId: parsed.data.studentId,
+        category: "communication",
+        userAgent,
+      }
+    );
     await writeSchoolDb(db);
 
     return NextResponse.json({ ok: true, alert, smsResult });
@@ -340,14 +584,42 @@ export async function DELETE(request: Request) {
     const url = new URL(request.url);
     const type = url.searchParams.get("type");
     const id = url.searchParams.get("id");
-    if (!type || !id) {
+    if (!type) {
       return NextResponse.json(
-        { ok: false, error: "شناسه یا نوع رکورد مشخص نیست." },
+        { ok: false, error: "نوع رکورد مشخص نیست." },
         { status: 400 }
       );
     }
 
     const db = await readSchoolDb();
+    if (type === "all_scores") {
+      if (session.role !== "admin" && session.role !== "deputy") {
+        return NextResponse.json(
+          { ok: false, error: "دسترسی پاکسازی کارنامه‌ها فقط برای مدیر یا معاون مجاز است." },
+          { status: 403 }
+        );
+      }
+      db.studentScores = [];
+      appendDbAuditLog(
+        db,
+        session,
+        "پاکسازی اطلاعات کارنامه‌ها",
+        "تمامی نمرات و کارنامه‌های ثبت‌شده پاکسازی شدند.",
+        "warning",
+        getClientIpFromRequest(request),
+        { actorId: session.userId, category: "grade", userAgent: getUserAgentFromRequest(request) }
+      );
+      await writeSchoolDb(db);
+      return NextResponse.json({ ok: true, studentScores: [] });
+    }
+
+    if (!id) {
+      return NextResponse.json(
+        { ok: false, error: "شناسه رکورد مشخص نیست." },
+        { status: 400 }
+      );
+    }
+
     if (type === "subject") {
       if (session.role !== "admin" && session.role !== "deputy") {
         return NextResponse.json(

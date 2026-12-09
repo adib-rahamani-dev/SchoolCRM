@@ -22,6 +22,8 @@ import {
   PinOff,
   Send,
   X,
+  Megaphone,
+  Mail,
 } from "lucide-react";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
@@ -38,6 +40,8 @@ interface CustomClassroomFrameProps {
   isStudentMode: boolean;
   isGhostMode?: boolean;
   checkIntervalMinutes?: number;
+  onSendBroadcast?: () => void;
+  onSendLetterTo?: (person: { id: string; name: string }) => void;
   onExit: () => void;
   onRefreshEmbed: () => void;
   onToggleLock?: () => void;
@@ -52,6 +56,8 @@ export function CustomClassroomFrame({
   isStudentMode,
   isGhostMode = false,
   checkIntervalMinutes = 10,
+  onSendBroadcast,
+  onSendLetterTo,
   onExit,
   onRefreshEmbed,
   onToggleLock,
@@ -346,7 +352,7 @@ export function CustomClassroomFrame({
       clearInterval(heartbeatTimer);
       window.removeEventListener("beforeunload", sendExitBeacon);
     };
-  }, [room.id, room.title, participantId, participantName, isStudentMode]);
+  }, [room.id, room.title, room.state, participantId, participantName, isStudentMode, isGhostMode]);
 
   const handleExitClick = async () => {
     if (document.fullscreenElement) {
@@ -563,6 +569,21 @@ export function CustomClassroomFrame({
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 font-bold">
                             {att.role === "host" ? "میزبان" : "حاضر"}
                           </span>
+                          {!isStudentMode && onSendLetterTo && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSendLetterTo({
+                                  id: att.participantId,
+                                  name: att.participantName,
+                                })
+                              }
+                              className="p-1 rounded bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                              title="ارسال نامه فوری"
+                            >
+                              <Mail className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -729,18 +750,31 @@ export function CustomClassroomFrame({
 
         {showRoomChat && (
           <div className="absolute left-3 top-3 bottom-3 z-20 w-80 max-w-[calc(100%-1.5rem)] card-clean flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 border-b border-[#E8EAEF] flex items-center justify-between text-xs">
+            <div className="px-4 py-3 border-b border-[#E8EAEF] flex items-center justify-between text-xs gap-2">
               <span className="font-extrabold inline-flex items-center gap-1.5">
                 <MessageSquare className="w-3.5 h-3.5 text-[#0F766E]" />
                 گفتگوی رنگی و پین کلاس
               </span>
-              <button
-                type="button"
-                onClick={() => setShowRoomChat(false)}
-                className="text-[#6B7280] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {!isStudentMode && onSendBroadcast && (
+                  <button
+                    type="button"
+                    onClick={onSendBroadcast}
+                    className="px-2 py-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    title="ارسال پیام همگانی روی صفحه"
+                  >
+                    <Megaphone className="w-3 h-3" />
+                    همگانی
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRoomChat(false)}
+                  className="text-[#6B7280] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {pinnedMessage && (

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { hamyarFetch } from "@/lib/hamyar";
 import { readSchoolDb } from "@/lib/db";
-import { hasDbPermission } from "@/lib/rosterServer";
+import { hasDbPermission, resolveStaffList } from "@/lib/rosterServer";
 import { verifySessionToken } from "@/lib/security";
 
 const embedRequestSchema = z.object({
@@ -29,7 +29,8 @@ export async function POST(request: Request) {
     }
 
     const db = await readSchoolDb();
-    if (!hasDbPermission(db, session.role, "access_classroom")) {
+    const isGhost = Boolean(session.ghostMode || session.isSupervisor);
+    if (!isGhost && !hasDbPermission(db, session.role, "access_classroom")) {
       return NextResponse.json(
         { ok: false, error: "دسترسی ورود به کلاس آنلاین برای نقش شما غیرفعال است." },
         { status: 403 }
@@ -48,6 +49,7 @@ export async function POST(request: Request) {
     const { roomId, ttlSeconds } = parsed.data;
     const roomMeta = db.onlineRoomMeta?.[roomId];
     if (
+      !isGhost &&
       roomMeta &&
       session.role !== "admin" &&
       !roomMeta.allowedRoles.includes(session.role)
@@ -62,13 +64,17 @@ export async function POST(request: Request) {
     let effectiveName = parsed.data.participantName;
     let effectiveUserId = parsed.data.externalUserId;
 
-    if (session.ghostMode || session.isSupervisor) {
-      effectiveName = "ناظر نامرئی";
-      effectiveUserId = "ghost-admin";
-    }
+    const staffMember = resolveStaffList(db).find((s) => s.id === session.userId);
+    const streamQuality = isGhost
+      ? "ultra"
+      : staffMember?.streamQuality || "standard";
 
-    // Enforce strict student class isolation on server
-    if (session.role === "student") {
+    if (isGhost) {
+      effectiveName = "ناظر نامرئی";
+      effectiveUserId = `ghost-${session.realAdminId || session.userId}`;
+      effectiveRole = "attendee";
+    } else if (session.role === "student") {
+      // Enforce strict student class isolation on server
       effectiveRole = "attendee";
       effectiveName = session.name;
       effectiveUserId = session.userId;
@@ -110,6 +116,8 @@ export async function POST(request: Request) {
           role: effectiveRole,
           ttlSeconds,
           allowedOrigins: [derivedOrigin],
+          quality: streamQuality,
+          hdEnabled: streamQuality !== "standard",
         }),
       }
     );
@@ -121,7 +129,7 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({ ok: true, embed: res.data });
+    return NextResponse.json({ ok: true, embed: res.data, streamQuality });
   } catch {
     return NextResponse.json(
       { ok: false, error: "خطا در دریافت لینک ایمبد همیار." },

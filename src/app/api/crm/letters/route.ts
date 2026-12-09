@@ -6,6 +6,7 @@ import {
   cleanPlainText,
   getClientIpFromRequest,
   getSessionFromRequest,
+  getUserAgentFromRequest,
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
@@ -39,19 +40,21 @@ export async function GET(request: Request) {
   }
 
   const db = await readSchoolDb();
-  const unreadLetters = db.directLetters.filter(
-    (l) => l.recipientId === session.userId && !l.readAt
-  );
+  const inboxLetters = db.directLetters
+    .filter((l) => l.recipientId === session.userId)
+    .slice(0, 50);
+  const unreadLetters = inboxLetters.filter((l) => !l.readAt);
   const sentLetters =
     session.role !== "student"
       ? db.directLetters
           .filter((l) => l.senderId === session.userId)
-          .slice(0, 20)
+          .slice(0, 50)
       : [];
 
   return NextResponse.json({
     ok: true,
     unreadLetters,
+    inboxLetters,
     sentLetters,
   });
 }
@@ -122,7 +125,7 @@ export async function POST(request: Request) {
       readAt: null,
     };
 
-    db.directLetters = [letter, ...db.directLetters].slice(0, 120);
+    db.directLetters = [letter, ...db.directLetters].slice(0, 250);
 
     appendDbAuditLog(
       db,
@@ -130,7 +133,13 @@ export async function POST(request: Request) {
       "ارسال نامه مستقیم فوری",
       `نامه «${letter.title}» برای «${recipientName}» ارسال شد.`,
       "info",
-      getClientIpFromRequest(request)
+      getClientIpFromRequest(request),
+      {
+        actorId: session.userId,
+        targetUserId: parsed.data.recipientId,
+        category: "communication",
+        userAgent: getUserAgentFromRequest(request),
+      }
     );
 
     await writeSchoolDb(db);
@@ -152,6 +161,11 @@ export async function PATCH(request: Request) {
         { ok: false, error: "احراز هویت انجام نشده است." },
         { status: 401 }
       );
+    }
+
+    // In Ghost Mode, do not mark the impersonated user's letter as read!
+    if (session.ghostMode || session.isSupervisor) {
+      return NextResponse.json({ ok: true, skippedGhost: true });
     }
 
     const body = await request.json();

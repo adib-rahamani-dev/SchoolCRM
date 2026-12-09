@@ -7,6 +7,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  VideoPresets,
   type LocalTrackPublication,
   type Participant,
   type RemoteParticipant,
@@ -34,9 +35,14 @@ import {
   Pin,
   PinOff,
   X,
+  Ghost,
+  Sparkles,
+  Megaphone,
+  Mail,
 } from "lucide-react";
 import type { HamyarRoom } from "@/components/OnlineClassPanel";
 import type { ChatMessageColor } from "@/types/crm";
+import type { StreamQuality } from "@/lib/security";
 import { CHAT_COLOR_OPTIONS, getChatColorStyle } from "@/lib/chatColors";
 import { getClientHintPingMs, getPingBadgeStyle } from "@/lib/netQuality";
 import { AttendanceVerificationPrompt } from "@/components/AttendanceVerificationPrompt";
@@ -50,6 +56,9 @@ interface LiveKitClassroomProps {
   isStudentMode: boolean;
   isGhostMode?: boolean;
   checkIntervalMinutes?: number;
+  streamQuality?: StreamQuality;
+  onSendBroadcast?: () => void;
+  onSendLetterTo?: (person: { id: string; name: string }) => void;
   onExit: () => void;
   onToggleLock?: () => void;
 }
@@ -82,9 +91,13 @@ export function LiveKitClassroom({
   isStudentMode,
   isGhostMode = false,
   checkIntervalMinutes = 10,
+  streamQuality = "standard",
+  onSendBroadcast,
+  onSendLetterTo,
   onExit,
   onToggleLock,
 }: LiveKitClassroomProps) {
+  const [activeQuality, setActiveQuality] = useState<StreamQuality>(streamQuality);
   const [connState, setConnState] = useState<
     "connecting" | "connected" | "error"
   >("connecting");
@@ -156,21 +169,26 @@ export function LiveKitClassroom({
     const mobileUa =
       typeof navigator !== "undefined" &&
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    setIsTouchOrMobile(Boolean(coarsePointer || touchPoints || mobileUa));
+    const timer = setTimeout(() => {
+      setIsTouchOrMobile(Boolean(coarsePointer || touchPoints || mobileUa));
+      void refreshVideoDevices();
+    }, 0);
 
-    void refreshVideoDevices();
     const mediaDevices =
       typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     mediaDevices?.addEventListener?.("devicechange", refreshVideoDevices);
     return () => {
+      clearTimeout(timer);
       mediaDevices?.removeEventListener?.("devicechange", refreshVideoDevices);
     };
   }, [refreshVideoDevices]);
 
   useEffect(() => {
-    if (camOn) {
+    if (!camOn) return;
+    const timer = setTimeout(() => {
       void refreshVideoDevices();
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [camOn, refreshVideoDevices]);
 
   useEffect(() => {
@@ -284,13 +302,40 @@ export function LiveKitClassroom({
       clearInterval(hb);
       window.removeEventListener("beforeunload", sendExit);
     };
-  }, [room.id, room.title, participantId, participantName, isStudentMode]);
+  }, [room.id, room.title, room.state, participantId, participantName, isStudentMode, isGhostMode]);
 
-  // Connect to LiveKit SFU Server
+  // Connect to LiveKit SFU Server with adaptive & quality presets
   useEffect(() => {
+    const preset =
+      activeQuality === "ultra"
+        ? VideoPresets.h1080
+        : activeQuality === "high"
+        ? VideoPresets.h720
+        : VideoPresets.h540;
+    const maxBitrate =
+      activeQuality === "ultra"
+        ? 3_000_000
+        : activeQuality === "high"
+        ? 1_700_000
+        : 800_000;
+
     const lkRoom = new Room({
       adaptiveStream: true,
       dynacast: true,
+      videoCaptureDefaults: {
+        resolution: preset.resolution,
+      },
+      publishDefaults: {
+        simulcast: true,
+        videoEncoding: {
+          maxBitrate,
+          maxFramerate: activeQuality === "standard" ? 24 : 30,
+        },
+        screenShareEncoding: {
+          maxBitrate: activeQuality === "ultra" ? 3_500_000 : 2_000_000,
+          maxFramerate: activeQuality === "ultra" ? 30 : 20,
+        },
+      },
     });
     lkRoomRef.current = lkRoom;
 
@@ -330,15 +375,24 @@ export function LiveKitClassroom({
       };
     };
 
+    const isGhostIdentity = (id: string) =>
+      id.startsWith("ghost-") || id === "sup-ghost";
+
     const syncParticipants = () => {
       const local = lkRoom.localParticipant;
-      const remotes = Array.from(lkRoom.remoteParticipants.values());
+      const remotes = Array.from(lkRoom.remoteParticipants.values()).filter(
+        (rp) => isGhostMode || !isGhostIdentity(rp.identity)
+      );
       const list: ParticipantInfo[] = [
-        {
-          ...extractMediaState(local),
-          name: participantName,
-          isLocal: true,
-        },
+        ...(isGhostMode
+          ? []
+          : [
+              {
+                ...extractMediaState(local),
+                name: participantName,
+                isLocal: true,
+              },
+            ]),
         ...remotes.map((rp) => ({
           ...extractMediaState(rp),
           isLocal: false,
@@ -545,7 +599,7 @@ export function LiveKitClassroom({
     return () => {
       lkRoom.disconnect();
     };
-  }, [livekitUrl, livekitToken, participantName]);
+  }, [livekitUrl, livekitToken, participantName, isGhostMode, activeQuality]);
 
   const toggleMic = async () => {
     if (!lkRoomRef.current) return;
@@ -885,10 +939,22 @@ export function LiveKitClassroom({
             <div className="flex items-center gap-3 text-[11px] text-[#6B7280] mt-0.5">
               <span>{participantName}</span>
               <span>•</span>
-              <span className="inline-flex items-center gap-1 text-[#0F766E] font-semibold">
+                <span className="inline-flex items-center gap-1 text-[#0F766E] font-semibold">
                 <ShieldCheck className="w-3 h-3" />
                 رابط اختصاصی مدرسه‌یار
               </span>
+              {activeQuality !== "standard" && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 font-extrabold">
+                  <Sparkles className="w-3 h-3" />
+                  {activeQuality === "ultra" ? "کیفیت Full HD 1080p" : "کیفیت HD 720p"}
+                </span>
+              )}
+              {isGhostMode && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#111827] text-emerald-400 font-bold">
+                  <Ghost className="w-3 h-3" />
+                  ناظر نامرئی (بدون ردپا)
+                </span>
+              )}
               <span>•</span>
               <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                 <Clock className="w-3 h-3" />
@@ -898,7 +964,32 @@ export function LiveKitClassroom({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {!isStudentMode && !isGhostMode && streamQuality !== "standard" && (
+            <select
+              value={activeQuality}
+              onChange={(e) => setActiveQuality(e.target.value as StreamQuality)}
+              className="px-2.5 py-2 rounded-xl bg-indigo-500/10 text-indigo-700 border border-indigo-500/25 text-xs font-bold"
+              title="انتخاب کیفیت ارسال تصویر"
+            >
+              <option value="standard">استاندارد (540p)</option>
+              <option value="high">کیفیت بالا (HD 720p)</option>
+              {streamQuality === "ultra" && (
+                <option value="ultra">فوق‌العاده (Full HD 1080p)</option>
+              )}
+            </select>
+          )}
+          {!isStudentMode && onSendBroadcast && (
+            <button
+              type="button"
+              onClick={onSendBroadcast}
+              className="px-3 py-2 rounded-xl bg-[#0F766E]/10 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              title="ارسال پیام همگانی فوری"
+            >
+              <Megaphone className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">پیام همگانی</span>
+            </button>
+          )}
           {!isStudentMode && onToggleLock && (
             <button
               onClick={onToggleLock}
@@ -992,6 +1083,12 @@ export function LiveKitClassroom({
             </div>
 
             {/* Bottom Media Controls Dock */}
+            {isGhostMode ? (
+              <div className="pt-3 border-t border-white/10 text-center text-xs text-emerald-300 font-bold flex items-center justify-center gap-2">
+                <Ghost className="w-4 h-4" />
+                <span>شما در حالت ناظر نامرئی هستید — صدا، تصویر و حضور شما برای دیگران مخفی است.</span>
+              </div>
+            ) : (
             <div className="flex items-center justify-center gap-3 pt-3 border-t border-white/10 flex-wrap">
               <button
                 onClick={toggleMic}
@@ -1054,6 +1151,7 @@ export function LiveKitClassroom({
                 {screenOn ? "توقف اشتراک صفحه" : "اشتراک صفحه"}
               </button>
             </div>
+            )}
           </div>
         </div>
 
@@ -1185,6 +1283,18 @@ export function LiveKitClassroom({
                       >
                         <MonitorUp className="w-3 h-3" />
                       </span>
+                    )}
+                    {!isStudentMode && !p.isLocal && onSendLetterTo && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSendLetterTo({ id: p.identity, name: p.name })
+                        }
+                        className="p-1 rounded-lg bg-[#0F766E]/10 text-[#0F766E] hover:bg-[#0F766E]/20 cursor-pointer"
+                        title="ارسال نامه فوری تمام‌صفحه به این شخص"
+                      >
+                        <Mail className="w-3 h-3" />
+                      </button>
                     )}
                   </div>
                 </div>

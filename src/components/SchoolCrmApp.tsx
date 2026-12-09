@@ -28,6 +28,7 @@ import {
   Shield,
   Send,
   Mail,
+  BrainCircuit,
 } from "lucide-react";
 import {
   ASSIGNMENTS,
@@ -45,6 +46,7 @@ import {
   type BroadcastMessage,
   type DirectLetter,
   type MaintenanceModeConfig,
+  type OnlineExam,
   type ScheduleSlot,
   type SchoolClass,
   type SchoolSettings,
@@ -74,6 +76,8 @@ import { LoginScreen } from "@/components/LoginScreen";
 import { MonitoringPanel } from "@/components/MonitoringPanel";
 import { MaintenanceBanner } from "@/components/MaintenanceBanner";
 import { RolesAndPermissionsPanel } from "@/components/RolesAndPermissionsPanel";
+import { AiCounselingPanel } from "@/components/AiCounselingPanel";
+import { CommunicationsPanel } from "@/components/CommunicationsPanel";
 
 interface NavItem {
   id: string;
@@ -87,8 +91,10 @@ const NAV_ITEMS: NavItem[] = [
   { id: "online-class", label: "کلاس آنلاین", icon: Video, roles: ["admin", "deputy", "teacher"] },
   { id: "exams", label: "آزمون آنلاین", icon: FileCheck2, roles: ["admin", "deputy", "teacher"] },
   { id: "management", label: "کلاس‌ها و حضور غیاب", icon: Users, roles: ["admin", "deputy", "teacher"] },
+  { id: "ai-counseling", label: "تحلیل و مشاوره AI", icon: BrainCircuit, roles: ["admin", "deputy", "teacher"] },
+  { id: "communications", label: "پیام همگانی و نامه‌ها", icon: Mail, roles: ["admin", "deputy", "teacher"] },
   { id: "monitoring", label: "مانیتورینگ زنده", icon: Activity, roles: ["admin", "deputy"] },
-  { id: "reports", label: "کارنامه و تنظیمات", icon: Award, roles: ["admin", "deputy"] },
+  { id: "reports", label: "کارنامه و تنظیمات", icon: Award, roles: ["admin", "deputy", "teacher"] },
   { id: "rbac", label: "مدیریت نقش‌ها و دسترسی‌ها", icon: Shield, roles: ["admin"] },
 ];
 
@@ -191,6 +197,7 @@ export function SchoolCrmApp() {
   const [staffPasswords, setStaffPasswords] = useState<Record<string, string>>({});
   const [studentPasswords, setStudentPasswords] = useState<Record<string, string>>({});
   const [hamyarRooms, setHamyarRooms] = useState<HamyarRoom[]>([]);
+  const [exams, setExams] = useState<OnlineExam[]>(ONLINE_EXAMS);
 
   const todayPersian = useSyncExternalStore(
     subscribeNoop,
@@ -272,6 +279,7 @@ export function SchoolCrmApp() {
     if (Array.isArray(d.scheduleSlots)) setScheduleSlots(d.scheduleSlots as ScheduleSlot[]);
     if (Array.isArray(d.assignments)) setAssignments(d.assignments as AssignmentItem[]);
     if (Array.isArray(d.auditLogs)) setAuditLogs(d.auditLogs as AuditEvent[]);
+    if (Array.isArray(d.exams)) setExams(d.exams as OnlineExam[]);
     if (d.schoolSettings && typeof d.schoolSettings === "object") {
       setSchoolSettings(d.schoolSettings as SchoolSettings);
     }
@@ -303,13 +311,19 @@ export function SchoolCrmApp() {
       fetch("/api/crm/roster")
         .then((r) => r.json())
         .catch(() => null),
-    ]).then(([roomsData, rosterData]) => {
+      fetch("/api/exams")
+        .then((r) => r.json())
+        .catch(() => null),
+    ]).then(([roomsData, rosterData, examsData]) => {
       if (!active) return;
       if (roomsData?.ok) {
         setHamyarRooms(roomsData.items || []);
       }
       if (rosterData?.ok) {
         applyRosterPayload(rosterData);
+      }
+      if (examsData?.ok && Array.isArray(examsData.exams)) {
+        setExams(examsData.exams as OnlineExam[]);
       }
     });
     return () => {
@@ -362,7 +376,10 @@ export function SchoolCrmApp() {
       }
       const savedRead = localStorage.getItem("schoolcrm_read_notifications");
       if (savedRead) {
-        setReadNotificationIds(JSON.parse(savedRead) as string[]);
+        const parsedRead = JSON.parse(savedRead) as string[];
+        setTimeout(() => {
+          if (active) setReadNotificationIds(parsedRead);
+        }, 0);
       }
     } catch {
       // Ignore storage errors
@@ -473,10 +490,11 @@ export function SchoolCrmApp() {
     setSyncing(true);
     notifyUpdate("updating", "در حال همگام‌سازی و بروزرسانی اطلاعات سامانه...");
     try {
-      const [sessionRes, rosterRes, roomsRes] = await Promise.all([
+      const [sessionRes, rosterRes, roomsRes, examsRes] = await Promise.all([
         fetch("/api/auth/session").then((r) => r.json()).catch(() => null),
         fetch("/api/crm/roster").then((r) => r.json()).catch(() => null),
         fetch("/api/hamyar/rooms").then((r) => r.json()).catch(() => null),
+        fetch("/api/exams").then((r) => r.json()).catch(() => null),
       ]);
       if (sessionRes?.authenticated && sessionRes.session) {
         setCurrentUser(sessionRes.session as SessionPayload);
@@ -486,6 +504,9 @@ export function SchoolCrmApp() {
       }
       if (roomsRes?.ok) {
         setHamyarRooms(roomsRes.items || []);
+      }
+      if (examsRes?.ok && Array.isArray(examsRes.exams)) {
+        setExams(examsRes.exams as OnlineExam[]);
       }
       notifyUpdate("success", "اطلاعات سامانه با موفقیت بروزرسانی شد.");
     } catch {
@@ -665,6 +686,7 @@ export function SchoolCrmApp() {
     if (!currentUser || togglingGhost) return;
     const canToggle =
       currentUser.role === "admin" ||
+      Boolean(currentUser.isSupervisor) ||
       Boolean(currentUser.realAdminId && currentUser.ghostMode);
     if (!canToggle) return;
 
@@ -915,12 +937,42 @@ export function SchoolCrmApp() {
     "manage_announcements",
     rolePermissions
   );
+  const canManageGradesPerm = hasGranularPermission(
+    currentUser.role,
+    "manage_grades",
+    rolePermissions
+  );
   const canViewPeopleTab =
     currentUser.role !== "teacher" ||
     canCreateClassPerm ||
     hasGranularPermission(currentUser.role, "manage_class_members", rolePermissions) ||
     hasGranularPermission(currentUser.role, "manage_teachers", rolePermissions) ||
     hasGranularPermission(currentUser.role, "manage_students", rolePermissions);
+
+  const currentStaffMember = staff.find((s) => s.id === currentUser.userId);
+  const accessibleClasses = (() => {
+    if (currentUser.role !== "teacher") return classesList;
+    const assigned = currentStaffMember?.assignedClasses || [];
+    if (assigned.includes("همه")) return classesList;
+    return classesList.filter(
+      (c) =>
+        c.ownerId === currentUser.userId ||
+        c.homeroomTeacher === currentUser.name ||
+        assigned.some((a) => a === c.code || a === c.title)
+    );
+  })();
+  const accessibleStudents =
+    currentUser.role !== "teacher"
+      ? students
+      : students.filter((st) =>
+          accessibleClasses.some(
+            (c) => c.id === st.classId || c.code === st.classCode
+          )
+        );
+  const resolveNavLabel = (item: NavItem) =>
+    currentUser.role === "teacher" && item.id === "reports"
+      ? "ثبت نمره و کارنامه"
+      : item.label;
 
   return (
     <div className="min-h-screen flex bg-[#F4F5F7] dark:bg-[#0B0F17] text-[#111827] dark:text-[#F3F4F6]">
@@ -965,7 +1017,7 @@ export function SchoolCrmApp() {
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{resolveNavLabel(item)}</span>
                 </button>
               );
             })}
@@ -1010,7 +1062,7 @@ export function SchoolCrmApp() {
                     }`}
                   >
                     <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
+                    <span>{resolveNavLabel(item)}</span>
                   </button>
                 );
               })}
@@ -1048,41 +1100,41 @@ export function SchoolCrmApp() {
             </button>
           </div>
         )}
-        {/* Clean Top Header */}
-        <header className="h-20 px-5 sm:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3">
+        {/* Clean Responsive Top Header */}
+        <header className="min-h-16 sm:h-20 px-3 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4 no-print">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {!isStudentMode && (
               <button
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2.5 rounded-xl bg-white border border-[#E8EAEF]"
+                className="lg:hidden p-2 rounded-xl bg-white border border-[#E8EAEF] shrink-0"
               >
                 <Menu className="w-4 h-4" />
               </button>
             )}
             {isStudentMode && (
-              <div className="w-10 h-10 rounded-2xl bg-[#0F766E] flex items-center justify-center text-white shrink-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-[#0F766E] flex items-center justify-center text-white shrink-0">
                 <GraduationCap className="w-5 h-5" />
               </div>
             )}
-            <div>
-              <h1 className="text-lg font-extrabold">
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-lg font-extrabold truncate">
                 {isStudentMode
                   ? `${schoolSettings.schoolName || "مدرسه‌یار"} — پنل دانش‌آموز`
-                  : activeNav?.label}
+                  : (activeNav ? resolveNavLabel(activeNav) : "")}
               </h1>
               {todayPersian && (
-                <p className="text-xs text-[#6B7280]">{todayPersian}</p>
+                <p className="text-[11px] sm:text-xs text-[#6B7280] truncate">{todayPersian}</p>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap">
             {(currentUser.role === "admin" ||
-              Boolean(currentUser.realAdminId && currentUser.ghostMode)) &&
-              !currentUser.isSupervisor && (
+              Boolean(currentUser.isSupervisor) ||
+              Boolean(currentUser.realAdminId && currentUser.ghostMode)) && (
               <button
                 onClick={() => {
-                  if (isGhostActive) {
+                  if (currentUser.ghostMode) {
                     void handleToggleGhostMode({ enabled: false });
                   } else {
                     setGhostSearch("");
@@ -1092,15 +1144,15 @@ export function SchoolCrmApp() {
                   }
                 }}
                 disabled={togglingGhost}
-                className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
+                className={`px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
                   isGhostActive
                     ? "bg-[#111827] border-[#111827] text-white"
                     : "bg-white border-[#E8EAEF] hover:border-[#0F766E]/40 text-[#6B7280] hover:text-[#111827]"
                 }`}
                 title={
-                  isGhostActive
-                    ? "حالت روح فعال است (کلیک برای خروج)"
-                    : "فعال‌سازی حالت روح (مخفی‌سازی نام و عدم ثبت ردپا)"
+                  currentUser.ghostMode
+                    ? "خروج از شبیه‌سازی حالت روح"
+                    : "حالت روح / شبیه‌سازی پنل کاربران"
                 }
               >
                 {togglingGhost ? (
@@ -1109,7 +1161,11 @@ export function SchoolCrmApp() {
                   <Ghost className="w-3.5 h-3.5" />
                 )}
                 <span className="hidden md:inline">
-                  {isGhostActive ? "حالت روح فعال" : "حالت روح"}
+                  {currentUser.ghostMode
+                    ? "خروج از شبیه‌سازی"
+                    : isGhostActive
+                    ? "روح • شبیه‌سازی"
+                    : "حالت روح"}
                 </span>
               </button>
             )}
@@ -1284,17 +1340,24 @@ export function SchoolCrmApp() {
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 px-5 sm:px-8 pb-10 max-w-7xl w-full mx-auto">
+        <main className="flex-1 px-3.5 sm:px-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
           {isStudentMode ? (
             <StudentPortal
               student={loggedInStudent}
               hamyarRooms={hamyarRooms}
-              exams={ONLINE_EXAMS}
+              exams={exams}
               scheduleSlots={scheduleSlots}
+              assignments={assignments}
               canAccessClassroom={canAccessClassroomPerm}
               isGhostMode={isGhostActive}
+              allowStudentNameEdit={schoolSettings.allowStudentNameEdit}
               checkIntervalMinutes={
                 schoolSettings.attendanceCheckIntervalMinutes ?? 10
+              }
+              onStudentUpdated={(updated) =>
+                setStudents((prev) =>
+                  prev.map((s) => (s.id === updated.id ? updated : s))
+                )
               }
               onAuditLog={(action, details, severity) =>
                 addAuditLog(action, details, severity)
@@ -1304,15 +1367,17 @@ export function SchoolCrmApp() {
             <>
               {activeTab === "overview" && (
                 <OverviewPanel
-                  classes={classesList}
-                  students={students}
+                  classes={accessibleClasses}
+                  students={accessibleStudents}
                   hamyarRooms={hamyarRooms}
-                  exams={ONLINE_EXAMS}
+                  exams={exams}
                   authorName={isGhostActive ? "مدیریت سامانه" : currentUser.name}
                   canManageAnnouncements={canManageAnnouncementsPerm}
                   welcomeBanner={schoolSettings.welcomeBanner}
                   onNotify={notifyUpdate}
                   onNavigate={setActiveTab}
+                  onOpenBroadcast={() => setActiveTab("communications")}
+                  onOpenLetter={() => openLetterModal()}
                 />
               )}
 
@@ -1330,17 +1395,22 @@ export function SchoolCrmApp() {
                   canDeleteClass={canDeleteClassPerm}
                   canAccessClassroom={canAccessClassroomPerm}
                   isGhostMode={isGhostActive}
-                  classesList={classesList}
+                  streamQuality={currentUser.streamQuality || "standard"}
+                  classesList={accessibleClasses}
                   checkIntervalMinutes={
                     schoolSettings.attendanceCheckIntervalMinutes ?? 10
                   }
+                  onSendBroadcast={() => setActiveTab("communications")}
+                  onSendLetterTo={(person) => openLetterModal(person)}
                   onRoomsUpdated={setHamyarRooms}
                 />
               )}
 
               {activeTab === "exams" && (
                 <OnlineExamPanel
-                  exams={ONLINE_EXAMS}
+                  exams={exams}
+                  classes={accessibleClasses}
+                  currentUserName={isGhostActive ? "ناظر سامانه" : currentUser.name}
                   onAuditLog={(action, details, severity) =>
                     addAuditLog(action, details, severity)
                   }
@@ -1398,8 +1468,10 @@ export function SchoolCrmApp() {
 
                   {managementSubTab === "attendance" && (
                     <AttendancePanel
-                      classes={classesList}
-                      students={students}
+                      classes={accessibleClasses}
+                      students={accessibleStudents}
+                      periodSchedules={schoolSettings.periodSchedules}
+                      minPresenceMinutes={schoolSettings.minPresenceMinutes ?? 15}
                       onAuditLog={(action, details) =>
                         addAuditLog(action, details)
                       }
@@ -1407,9 +1479,9 @@ export function SchoolCrmApp() {
                   )}
                   {managementSubTab === "people" && canViewPeopleTab && (
                       <PeopleAndClassesPanel
-                        classes={classesList}
+                        classes={accessibleClasses}
                         staff={staff}
-                        students={students}
+                        students={accessibleStudents}
                         staffPasswords={staffPasswords}
                         studentPasswords={studentPasswords}
                         currentRole={currentUser.role}
@@ -1425,7 +1497,10 @@ export function SchoolCrmApp() {
                               title: cls.title,
                               grade: cls.grade,
                               field: cls.field,
-                              homeroomTeacher: cls.homeroomTeacher,
+                              homeroomTeacher:
+                                currentUser.role === "teacher"
+                                  ? currentUser.name
+                                  : cls.homeroomTeacher,
                               capacity: cls.capacity,
                               roomNumber: cls.roomNumber,
                             },
@@ -1443,6 +1518,7 @@ export function SchoolCrmApp() {
                               phone: member.phone,
                               nationalId: member.nationalId,
                               assignedClasses: member.assignedClasses,
+                              streamQuality: member.streamQuality,
                             },
                             `${member.name} به کادر مدرسه اضافه شد.`
                           );
@@ -1475,8 +1551,9 @@ export function SchoolCrmApp() {
                   {managementSubTab === "schedule" && (
                     <SchedulePanel
                       slots={scheduleSlots}
-                      classes={classesList}
+                      classes={accessibleClasses}
                       staff={staff}
+                      periodSchedules={schoolSettings.periodSchedules}
                       canEdit={
                         currentUser.role === "admin" ||
                         currentUser.role === "deputy"
@@ -1486,6 +1563,26 @@ export function SchoolCrmApp() {
                     />
                   )}
                 </div>
+              )}
+
+              {activeTab === "ai-counseling" && (
+                <AiCounselingPanel
+                  students={accessibleStudents}
+                  classes={accessibleClasses}
+                />
+              )}
+
+              {activeTab === "communications" && (
+                <CommunicationsPanel
+                  currentUserId={currentUser.userId}
+                  currentUserName={currentUser.name}
+                  currentRole={currentUser.role}
+                  isGhostMode={isGhostActive}
+                  classes={accessibleClasses}
+                  students={accessibleStudents}
+                  staff={staff}
+                  onNotify={notifyUpdate}
+                />
               )}
 
               {activeTab === "monitoring" &&
@@ -1501,9 +1598,9 @@ export function SchoolCrmApp() {
                 )}
 
               {activeTab === "reports" &&
-                (currentUser.role === "admin" ||
-                  currentUser.role === "deputy") && (
-                  <div className="space-y-6">
+                (currentUser.role !== "teacher" || canManageGradesPerm) && (
+                <div className="space-y-6">
+                  {currentUser.role !== "teacher" && (
                     <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8EAEF] gap-1 no-print flex-wrap">
                       <button
                         onClick={() => setReportsSubTab("report-cards")}
@@ -1533,19 +1630,23 @@ export function SchoolCrmApp() {
                             : "text-[#6B7280]"
                         }`}
                       >
-                        امنیت و دسترسی‌ها
+                        امنیت و حافظه
                       </button>
                     </div>
+                  )}
 
-                    {reportsSubTab === "report-cards" && (
-                      <ReportCardPanel
-                        students={students}
-                        classes={classesList}
-                        schoolName={schoolSettings.schoolName}
-                        onNotify={notifyUpdate}
-                      />
-                    )}
-                    {reportsSubTab === "extras" && (
+                  {(currentUser.role === "teacher" ||
+                    reportsSubTab === "report-cards") && (
+                    <ReportCardPanel
+                      students={accessibleStudents}
+                      classes={accessibleClasses}
+                      schoolName={schoolSettings.schoolName}
+                      currentRole={currentUser.role}
+                      onNotify={notifyUpdate}
+                    />
+                  )}
+                  {currentUser.role !== "teacher" &&
+                    reportsSubTab === "extras" && (
                       <ExtrasAndSecurityPanel
                         mode="extras"
                         assignments={assignments}
@@ -1561,7 +1662,8 @@ export function SchoolCrmApp() {
                         }
                       />
                     )}
-                    {reportsSubTab === "security" && (
+                  {currentUser.role !== "teacher" &&
+                    reportsSubTab === "security" && (
                       <ExtrasAndSecurityPanel
                         mode="security"
                         assignments={assignments}
@@ -1577,8 +1679,8 @@ export function SchoolCrmApp() {
                         }
                       />
                     )}
-                  </div>
-                )}
+                </div>
+              )}
 
               {activeTab === "rbac" && currentUser.role === "admin" && (
                 <RolesAndPermissionsPanel
@@ -1629,7 +1731,7 @@ export function SchoolCrmApp() {
       {/* Floating Update / Loading Toast */}
       {updateBanner.state !== "idle" && (
         <div
-          className={`fixed bottom-5 left-5 z-[60] px-4 py-3 rounded-2xl border shadow-lg text-xs font-bold inline-flex items-center gap-2.5 no-print transition-all ${
+          className={`fixed bottom-20 lg:bottom-5 left-4 lg:left-5 z-[60] px-4 py-3 rounded-2xl border shadow-lg text-xs font-bold inline-flex items-center gap-2.5 no-print transition-all ${
             updateBanner.state === "updating"
               ? "bg-white border-[#E8EAEF] text-[#111827]"
               : updateBanner.state === "success"
@@ -2318,6 +2420,45 @@ export function SchoolCrmApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Responsive Mobile Bottom Bar */}
+      {!isStudentMode && (
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-[#E8EAEF] px-1.5 py-1.5 flex items-center justify-around no-print">
+          {allowedNavItems.slice(0, 5).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
+                  active ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="truncate max-w-[64px]">
+                  {item.id === "overview"
+                    ? "خانه"
+                    : item.id === "online-class"
+                    ? "کلاس"
+                    : item.id === "exams"
+                    ? "آزمون"
+                    : item.id === "management"
+                    ? "مدیریت"
+                    : "مشاور AI"}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            onClick={() => setMobileMenuOpen(true)}
+            className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-[#6B7280] cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+            <span>بیشتر</span>
+          </button>
+        </nav>
       )}
     </div>
   );

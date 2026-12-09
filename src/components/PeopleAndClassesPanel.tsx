@@ -17,11 +17,17 @@ import {
   KeyRound,
   Loader2,
   Mail,
+  Video,
+  Activity,
+  Phone,
+  CheckCircle2,
 } from "lucide-react";
 import type { SchoolClass, StaffMember, Student } from "@/types/crm";
 import {
   hasGranularPermission,
+  type AuditEvent,
   type RolePermissionsConfig,
+  type StreamQuality,
   type UserRole,
 } from "@/lib/security";
 import type { StoredExamResult } from "@/lib/db";
@@ -118,6 +124,8 @@ export function PeopleAndClassesPanel({
   const [dossierAttendance, setDossierAttendance] = useState<
     LiveAttendanceRecord[]
   >([]);
+  const [dossierUserLogs, setDossierUserLogs] = useState<AuditEvent[]>([]);
+  const [dossierLogsLoading, setDossierLogsLoading] = useState(false);
 
   // Edit Staff Modal State (Admin only)
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
@@ -131,6 +139,8 @@ export function PeopleAndClassesPanel({
   );
   const [editStaffClasses, setEditStaffClasses] = useState("");
   const [editStaff2FA, setEditStaff2FA] = useState(true);
+  const [editStaffQuality, setEditStaffQuality] =
+    useState<StreamQuality>("standard");
   const [editStaffNewPass, setEditStaffNewPass] = useState("");
   const [savingStaffEdit, setSavingStaffEdit] = useState(false);
   const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(
@@ -142,6 +152,11 @@ export function PeopleAndClassesPanel({
   const [editStdName, setEditStdName] = useState("");
   const [editStdClassId, setEditStdClassId] = useState("");
   const [editStdParentPhone, setEditStdParentPhone] = useState("");
+  const [editStdStudentPhone, setEditStdStudentPhone] = useState("");
+  const [editStdMotherPhone, setEditStdMotherPhone] = useState("");
+  const [editStdHomePhone, setEditStdHomePhone] = useState("");
+  const [editStdFieldOfStudy, setEditStdFieldOfStudy] = useState("");
+  const [editStdAddress, setEditStdAddress] = useState("");
   const [editStdGpa, setEditStdGpa] = useState("18.5");
   const [editStdDiscipline, setEditStdDiscipline] = useState("20");
   const [editStdTuitionStatus, setEditStdTuitionStatus] = useState<
@@ -178,8 +193,29 @@ export function PeopleAndClassesPanel({
   const [newClassTitle, setNewClassTitle] = useState("");
   const [newClassGrade, setNewClassGrade] = useState("دهم");
 
+  const fetchUserAuditLogs = async (userId: string) => {
+    setDossierUserLogs([]);
+    setDossierLogsLoading(true);
+    try {
+      const res = await fetch(
+        `/api/crm/roster?userLogsFor=${encodeURIComponent(userId)}`
+      );
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.userLogs)) {
+        setDossierUserLogs(data.userLogs);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDossierLogsLoading(false);
+    }
+  };
+
   const openStudentDossier = async (student: Student) => {
     setDossierStudent(student);
+    setDossierExams([]);
+    setDossierAttendance([]);
+    void fetchUserAuditLogs(student.id);
     try {
       const [storeRes, attRes] = await Promise.all([
         fetch("/api/crm/store").then((r) => r.json()),
@@ -204,6 +240,11 @@ export function PeopleAndClassesPanel({
     }
   };
 
+  const openStaffDossier = (member: StaffMember) => {
+    setDossierStaff(member);
+    void fetchUserAuditLogs(member.id);
+  };
+
   const openStaffEditor = (member: StaffMember) => {
     setEditingStaff(member);
     setEditStaffName(member.name);
@@ -214,6 +255,7 @@ export function PeopleAndClassesPanel({
     setEditStaffStatus(member.status);
     setEditStaffClasses(member.assignedClasses.join("، "));
     setEditStaff2FA(member.twoFactorEnabled);
+    setEditStaffQuality(member.streamQuality || "standard");
     setEditStaffNewPass("");
     setConfirmDeleteStaffId(null);
   };
@@ -223,6 +265,11 @@ export function PeopleAndClassesPanel({
     setEditStdName(student.name);
     setEditStdClassId(student.classId);
     setEditStdParentPhone(student.parentPhone);
+    setEditStdStudentPhone(student.studentPhone || "");
+    setEditStdMotherPhone(student.motherPhone || "");
+    setEditStdHomePhone(student.homePhone || "");
+    setEditStdFieldOfStudy(student.fieldOfStudy || "");
+    setEditStdAddress(student.address || "");
     setEditStdGpa(String(student.gpa));
     setEditStdDiscipline(String(student.disciplineScore));
     setEditStdTuitionStatus(student.tuitionStatus);
@@ -341,6 +388,7 @@ export function PeopleAndClassesPanel({
           status: editStaffStatus,
           assignedClasses: assigned.length > 0 ? assigned : ["همه"],
           twoFactorEnabled: editStaff2FA,
+          streamQuality: editStaffQuality,
         },
         `مشخصات «${safeName}» با موفقیت بروزرسانی شد.`
       );
@@ -413,6 +461,11 @@ export function PeopleAndClassesPanel({
           name: safeName,
           classId: editStdClassId,
           parentPhone: clean(editStdParentPhone),
+          studentPhone: clean(editStdStudentPhone),
+          motherPhone: clean(editStdMotherPhone),
+          homePhone: clean(editStdHomePhone),
+          fieldOfStudy: clean(editStdFieldOfStudy),
+          address: clean(editStdAddress),
           gpa: Math.min(20, Math.max(0, Number(editStdGpa) || 18.5)),
           disciplineScore: Math.min(
             20,
@@ -669,10 +722,33 @@ export function PeopleAndClassesPanel({
       </div>
 
       {/* Classes View */}
-      {subTab === "classes" && (
+      {subTab === "classes" && filteredClasses.length === 0 && (
+        <div className="card-clean p-8 text-center space-y-3">
+          <BookOpen className="w-10 h-10 text-[#0F766E] mx-auto opacity-80" />
+          <h3 className="text-sm font-extrabold">کلاسی یافت نشد</h3>
+          <p className="text-xs text-[#6B7280] max-w-md mx-auto leading-relaxed">
+            {currentRole === "teacher"
+              ? "هنوز کلاسی به نام شما ثبت یا واگذار نشده است. می‌توانید اولین کلاس اختصاصی خود را بسازید یا از مدیر بخواهید کلاس‌هایتان را تخصیص دهد."
+              : "کلاسی با این فیلتر یافت نشد."}
+          </p>
+          {canCreateClass && (
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              تعریف کلاس جدید
+            </button>
+          )}
+        </div>
+      )}
+      {subTab === "classes" && filteredClasses.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredClasses.map((cls) => {
             const count = students.filter((s) => s.classCode === cls.code).length;
+            const isOwner = Boolean(cls.ownerId && cls.ownerId === currentUserId);
+            const canEditThisClass = canEditClass || (currentRole === "teacher" && isOwner);
+            const canDeleteThisClass = canDeleteClass || (currentRole === "teacher" && isOwner);
             return (
               <div
                 key={cls.id}
@@ -680,7 +756,14 @@ export function PeopleAndClassesPanel({
               >
                 <div className="flex items-start justify-between">
                   <div>
-                    <h3 className="text-base font-extrabold">کلاس {cls.title}</h3>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="text-base font-extrabold">کلاس {cls.title}</h3>
+                      {isOwner && (
+                        <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#0F766E] text-[10px] font-bold">
+                          کلاس شما
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-[#6B7280] mt-1">
                       پایه {cls.grade} • {cls.roomNumber}
                     </p>
@@ -698,7 +781,7 @@ export function PeopleAndClassesPanel({
                     حضور: {cls.attendanceRate}%
                   </span>
                   <div className="flex items-center gap-1.5">
-                    {(canEditClass || canDeleteClass) && (
+                    {(canEditThisClass || canDeleteThisClass) && (
                       <button
                         onClick={() => openClassEditor(cls)}
                         className="px-2.5 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -717,7 +800,7 @@ export function PeopleAndClassesPanel({
                       className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
-                      {canManageClassMembers ? "اعضای کلاس" : "لیست کلاس"}
+                      {canManageClassMembers || isOwner ? "اعضای کلاس" : "لیست کلاس"}
                     </button>
                   </div>
                 </div>
@@ -750,6 +833,18 @@ export function PeopleAndClassesPanel({
                         شما
                       </span>
                     )}
+                    {member.streamQuality && member.streamQuality !== "standard" && (
+                      <span
+                        className={`mr-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-0.5 ${
+                          member.streamQuality === "ultra"
+                            ? "bg-purple-500/15 text-purple-700"
+                            : "bg-sky-500/15 text-sky-700"
+                        }`}
+                      >
+                        <Video className="w-2.5 h-2.5" />
+                        {member.streamQuality === "ultra" ? "FHD 1080p" : "HD 720p"}
+                      </span>
+                    )}
                   </td>
                   <td className="py-3 px-4 font-mono text-[#6B7280]" dir="ltr">
                     {member.nationalId}
@@ -780,7 +875,7 @@ export function PeopleAndClassesPanel({
                         </button>
                       )}
                       <button
-                        onClick={() => setDossierStaff(member)}
+                        onClick={() => openStaffDossier(member)}
                         className="px-3 py-1.5 rounded-xl bg-[#F4F5F7] font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <FolderOpen className="w-3.5 h-3.5 text-[#0F766E]" />
@@ -915,7 +1010,9 @@ export function PeopleAndClassesPanel({
                   </h4>
                 </div>
 
-                {canManageClassMembers && (
+                {(canManageClassMembers ||
+                  (currentRole === "teacher" &&
+                    inspectedClass.ownerId === currentUserId)) && (
                   <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
                     <select
                       value={addMemberTeacherId}
@@ -984,7 +1081,9 @@ export function PeopleAndClassesPanel({
                               ({m.roleTitle})
                             </span>
                           </div>
-                          {canManageClassMembers && (
+                          {(canManageClassMembers ||
+                            (currentRole === "teacher" &&
+                              inspectedClass.ownerId === currentUserId)) && (
                             <button
                               type="button"
                               disabled={savingClassMember}
@@ -1031,7 +1130,9 @@ export function PeopleAndClassesPanel({
                   )
                 </h4>
 
-                {canManageClassMembers && (
+                {(canManageClassMembers ||
+                  (currentRole === "teacher" &&
+                    inspectedClass.ownerId === currentUserId)) && (
                   <div className="flex items-center gap-2 p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF]">
                     <select
                       value={addMemberStudentId}
@@ -1122,7 +1223,9 @@ export function PeopleAndClassesPanel({
                           >
                             پرونده
                           </button>
-                          {canManageClassMembers && (
+                          {(canManageClassMembers ||
+                            (currentRole === "teacher" &&
+                              inspectedClass.ownerId === currentUserId)) && (
                             <button
                               type="button"
                               disabled={savingClassMember}
@@ -1221,6 +1324,69 @@ export function PeopleAndClassesPanel({
               </div>
             </div>
 
+            <div className="p-4 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold inline-flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-[#0F766E]" />
+                  اطلاعات تماس و تکمیل پروفایل
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
+                    dossierStudent.profileCompleted
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-amber-50 text-amber-700"
+                  }`}
+                >
+                  {dossierStudent.profileCompleted && (
+                    <CheckCircle2 className="w-3 h-3" />
+                  )}
+                  {dossierStudent.profileCompleted ? "پروفایل کامل" : "نیازمند تکمیل"}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <span className="text-[#6B7280]">موبایل دانش‌آموز: </span>
+                  <span className="font-mono font-bold" dir="ltr">
+                    {dossierStudent.studentPhone || "ثبت نشده"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#6B7280]">تلفن پدر/ولی: </span>
+                  <span className="font-mono font-bold" dir="ltr">
+                    {dossierStudent.parentPhone || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#6B7280]">تلفن مادر: </span>
+                  <span className="font-mono font-bold" dir="ltr">
+                    {dossierStudent.motherPhone || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#6B7280]">تلفن ثابت / اضطراری: </span>
+                  <span className="font-mono font-bold" dir="ltr">
+                    {dossierStudent.homePhone || dossierStudent.emergencyContact || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#6B7280]">رشته / گرایش: </span>
+                  <span className="font-semibold">
+                    {dossierStudent.fieldOfStudy || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#6B7280]">تاریخ تولد: </span>
+                  <span className="font-mono">{dossierStudent.birthDate || "—"}</span>
+                </div>
+              </div>
+              {dossierStudent.address && (
+                <div className="text-[11px] text-[#374151] pt-1 border-t border-[#E8EAEF]">
+                  <span className="text-[#6B7280]">نشانی: </span>
+                  {dossierStudent.address}
+                </div>
+              )}
+            </div>
+
             <div className="space-y-2">
               <h4 className="font-bold inline-flex items-center gap-1.5">
                 <FileCheck2 className="w-4 h-4 text-[#0F766E]" />
@@ -1232,9 +1398,16 @@ export function PeopleAndClassesPanel({
                 dossierExams.map((ex) => (
                   <div
                     key={ex.id}
-                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between"
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-center justify-between gap-2"
                   >
-                    <span>{ex.examTitle}</span>
+                    <div>
+                      <span className="font-semibold block">{ex.examTitle}</span>
+                      <span className="text-[10px] text-[#6B7280]">
+                        {(ex.tabSwitchCount ?? 0) + (ex.fullscreenExitCount ?? 0) > 0
+                          ? `تخلف: ${(ex.tabSwitchCount ?? 0) + (ex.fullscreenExitCount ?? 0)} مورد`
+                          : "بدون تخلف"}
+                      </span>
+                    </div>
                     <span className="font-bold text-[#0F766E] tabular-nums">
                       {ex.earnedPoints} / {ex.totalPoints}
                     </span>
@@ -1264,6 +1437,49 @@ export function PeopleAndClassesPanel({
                 ))
               )}
             </div>
+
+            <div className="space-y-2">
+              <h4 className="font-bold inline-flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-[#0F766E]" />
+                لاگ فعالیت‌ها و امنیت پرونده ({dossierUserLogs.length})
+              </h4>
+              {dossierLogsLoading ? (
+                <p className="text-[#6B7280] inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  در حال دریافت لاگ‌های اختصاصی کاربر...
+                </p>
+              ) : dossierUserLogs.length === 0 ? (
+                <p className="text-[#6B7280]">رویدادی برای این پرونده ثبت نشده است.</p>
+              ) : (
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pl-1">
+                  {dossierUserLogs.slice(0, 30).map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-start justify-between gap-2"
+                    >
+                      <div className="space-y-0.5">
+                        <span className="font-bold text-[#111827] block">
+                          {log.action}
+                        </span>
+                        <span className="text-[11px] text-[#6B7280] block">
+                          {log.details}
+                        </span>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <span className="text-[10px] font-mono text-[#6B7280] block" dir="ltr">
+                          {new Date(log.timestamp).toLocaleString("fa-IR")}
+                        </span>
+                        {log.category && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                            {log.category}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1271,7 +1487,7 @@ export function PeopleAndClassesPanel({
       {/* Staff Dossier Modal */}
       {dossierStaff && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="card-clean w-full max-w-md p-6 space-y-4 text-xs">
+          <div className="card-clean w-full max-w-lg p-6 space-y-4 text-xs max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#E8EAEF] pb-3">
               <h3 className="text-base font-extrabold">
                 پرونده پرسنلی — {dossierStaff.name}
@@ -1310,7 +1526,52 @@ export function PeopleAndClassesPanel({
                   {dossierStaff.assignedClasses.join("، ")}
                 </span>
               </div>
+              <div>
+                <span className="text-[#6B7280]">کیفیت استریم کلاس آنلاین: </span>
+                <span className="font-bold text-[#0F766E]">
+                  {dossierStaff.streamQuality === "ultra"
+                    ? "فوق‌العاده (Full HD 1080p)"
+                    : dossierStaff.streamQuality === "high"
+                    ? "بالا (HD 720p)"
+                    : "استاندارد (540p)"}
+                </span>
+              </div>
             </div>
+
+            <div className="space-y-2">
+              <h4 className="font-bold inline-flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-[#0F766E]" />
+                لاگ فعالیت‌های این عضو ({dossierUserLogs.length})
+              </h4>
+              {dossierLogsLoading ? (
+                <p className="text-[#6B7280] inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  در حال بارگذاری لاگ...
+                </p>
+              ) : dossierUserLogs.length === 0 ? (
+                <p className="text-[#6B7280]">لاگی برای این عضو ثبت نشده است.</p>
+              ) : (
+                <div className="max-h-44 overflow-y-auto space-y-1.5 pl-1">
+                  {dossierUserLogs.slice(0, 25).map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-2.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] flex items-start justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-bold block">{log.action}</span>
+                        <span className="text-[11px] text-[#6B7280]">
+                          {log.details}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#6B7280] shrink-0" dir="ltr">
+                        {new Date(log.timestamp).toLocaleString("fa-IR")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {isAdmin && (
               <div className="flex justify-end">
                 <button
@@ -1414,7 +1675,7 @@ export function PeopleAndClassesPanel({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold mb-1">شماره تماس</label>
                 <input
@@ -1426,14 +1687,75 @@ export function PeopleAndClassesPanel({
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">کلاس‌ها (با کاما)</label>
-                <input
-                  type="text"
-                  value={editStaffClasses}
-                  onChange={(e) => setEditStaffClasses(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
-                />
+                <label className="block font-semibold mb-1">
+                  کیفیت پخش زنده و ویدیو (همیار)
+                </label>
+                <select
+                  value={editStaffQuality}
+                  onChange={(e) =>
+                    setEditStaffQuality(e.target.value as StreamQuality)
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-semibold"
+                >
+                  <option value="standard">استاندارد (540p — مصرف بهینه)</option>
+                  <option value="high">کیفیت بالا (HD 720p)</option>
+                  <option value="ultra">فوق‌العاده (Full HD 1080p ویژه)</option>
+                </select>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-semibold">کلاس‌های مجاز (تخصیص سریع)</label>
+              <div className="flex flex-wrap gap-1.5 pb-1">
+                {classes.map((cls) => {
+                  const selected = editStaffClasses
+                    .split(/[،,]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .includes(cls.code);
+                  return (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() => {
+                        const list = editStaffClasses
+                          .split(/[،,]/)
+                          .map((s) => s.trim())
+                          .filter((s) => Boolean(s) && s !== "همه");
+                        const next = selected
+                          ? list.filter((c) => c !== cls.code)
+                          : [...list, cls.code];
+                        setEditStaffClasses(next.join("، "));
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                        selected
+                          ? "bg-[#0F766E] text-white border-[#0F766E]"
+                          : "bg-[#F8F9FB] text-[#6B7280] border-[#E8EAEF]"
+                      }`}
+                    >
+                      {cls.code}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setEditStaffClasses("همه")}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                    editStaffClasses.includes("همه")
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : "bg-[#F8F9FB] text-[#6B7280] border-[#E8EAEF]"
+                  }`}
+                >
+                  همه کلاس‌ها
+                </button>
+              </div>
+              <input
+                type="text"
+                value={editStaffClasses}
+                onChange={(e) => setEditStaffClasses(e.target.value)}
+                placeholder="مثال: 101A، 102B یا همه"
+                className="w-full px-3 py-2 rounded-xl border border-[#E8EAEF]"
+              />
             </div>
 
             <label className="flex items-center gap-2 cursor-pointer pt-1">
@@ -1581,7 +1903,7 @@ export function PeopleAndClassesPanel({
                 </select>
               </div>
               <div>
-                <label className="block font-semibold mb-1">تلفن ولی</label>
+                <label className="block font-semibold mb-1">تلفن پدر / ولی</label>
                 <input
                   type="text"
                   dir="ltr"
@@ -1590,6 +1912,62 @@ export function PeopleAndClassesPanel({
                   className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
                 />
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">موبایل دانش‌آموز</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStdStudentPhone}
+                  onChange={(e) => setEditStdStudentPhone(e.target.value)}
+                  placeholder="0912..."
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">موبایل مادر</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStdMotherPhone}
+                  onChange={(e) => setEditStdMotherPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold mb-1">تلفن ثابت منزل</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={editStdHomePhone}
+                  onChange={(e) => setEditStdHomePhone(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF] font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">رشته / گرایش</label>
+                <input
+                  type="text"
+                  value={editStdFieldOfStudy}
+                  onChange={(e) => setEditStdFieldOfStudy(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8EAEF]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold mb-1">نشانی منزل</label>
+              <input
+                type="text"
+                value={editStdAddress}
+                onChange={(e) => setEditStdAddress(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8EAEF]"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1732,7 +2110,10 @@ export function PeopleAndClassesPanel({
       )}
 
       {/* Edit Class Modal */}
-      {editingClass && canManageStudentsAndClasses && (
+      {editingClass &&
+        (canEditClass ||
+          (currentRole === "teacher" &&
+            editingClass.ownerId === currentUserId)) && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveClassEdit}

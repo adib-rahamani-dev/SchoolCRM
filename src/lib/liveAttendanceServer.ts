@@ -7,6 +7,7 @@ import {
   resolveStudentsList,
 } from "@/lib/rosterServer";
 import {
+  computeLateMinutes,
   detectTehranPeriod,
   getTehranDateKey,
   getTehranTimeString,
@@ -41,6 +42,7 @@ export interface LiveAttendanceRecord {
   lastSeenAt: string;
   exitedAt: string | null;
   durationSeconds: number;
+  lateMinutes?: number;
   status: "in_class" | "completed" | "offline";
   pingMs?: number;
   rttMs?: number;
@@ -128,7 +130,7 @@ export function resolveParticipantIdentity(
       roleLabel,
       classCode:
         inferClassCodeFromRoomTitle(roomTitle, classCodes) ||
-        member.assignedClasses.find((c) => c !== "همه"),
+        member.assignedClasses.find((c) => c !== "همه" && c !== "همه کلاس‌ها"),
     };
   }
 
@@ -149,6 +151,7 @@ export function normalizeAndEnrichLiveRecords(
   nowMs = Date.now()
 ): { enriched: LiveAttendanceRecord[]; mutated: boolean } {
   let mutated = false;
+  const periodConfigs = db.schoolSettings?.periodSchedules;
   const enrichedAll = records.map((rec) => {
     const identity = resolveParticipantIdentity(
       db,
@@ -161,7 +164,11 @@ export function normalizeAndEnrichLiveRecords(
     const period =
       rec.period !== undefined
         ? rec.period
-        : detectTehranPeriod(rec.enteredAt)?.id ?? null;
+        : detectTehranPeriod(rec.enteredAt, periodConfigs)?.id ?? null;
+    const lateMinutes =
+      rec.lateMinutes !== undefined
+        ? rec.lateMinutes
+        : computeLateMinutes(rec.enteredAt, period, periodConfigs);
 
     let nextStatus = rec.status;
     let nextEvents = rec.connectionEvents ? [...rec.connectionEvents] : [];
@@ -197,6 +204,7 @@ export function normalizeAndEnrichLiveRecords(
       classCode: rec.classCode || identity.classCode,
       tehranDate,
       period,
+      lateMinutes,
       status: nextStatus,
       connectionEvents: nextEvents,
       verifications: rec.verifications || [],

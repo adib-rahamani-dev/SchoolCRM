@@ -2,6 +2,17 @@ import crypto from "crypto";
 import { z } from "zod";
 
 export type UserRole = "admin" | "deputy" | "teacher" | "student";
+export type StreamQuality = "standard" | "high" | "ultra";
+export type AuditCategory =
+  | "auth"
+  | "profile"
+  | "exam"
+  | "attendance"
+  | "grade"
+  | "security"
+  | "admin"
+  | "communication"
+  | "class";
 
 export interface SessionPayload {
   userId: string;
@@ -11,6 +22,7 @@ export interface SessionPayload {
   classId?: string;
   classCode?: string;
   assignedClasses?: string[];
+  streamQuality?: StreamQuality;
   isSupervisor?: boolean;
   ghostMode?: boolean;
   realAdminId?: string;
@@ -24,10 +36,15 @@ export interface SessionPayload {
 export interface AuditEvent {
   id: string;
   timestamp: string;
+  isoTimestamp?: string;
   actor: string;
+  actorId?: string;
+  targetUserId?: string;
   role: UserRole | "system";
+  category?: AuditCategory;
   action: string;
   ip: string;
+  userAgent?: string;
   severity: "info" | "warning" | "critical";
   details: string;
 }
@@ -105,6 +122,7 @@ export type PermissionKey =
   | "manage_teachers"
   | "manage_students"
   | "manage_announcements"
+  | "manage_grades"
   | "manage_maintenance_mode"
   | "access_classroom";
 
@@ -151,6 +169,11 @@ export const PERMISSION_METADATA: {
     description: "ایجاد، ویرایش، حذف و ارسال نوتیفیکیشن اطلاعیه",
   },
   {
+    key: "manage_grades",
+    label: "ثبت و ویرایش نمرات کارنامه",
+    description: "امکان ثبت دستی نمرات و مدیریت کارنامه کلاس‌های مجاز",
+  },
+  {
     key: "manage_maintenance_mode",
     label: "مدیریت حالت آپدیت / بروزرسانی",
     description: "فعال‌سازی بنر بروزرسانی سراسری و تایمر شمارش معکوس",
@@ -171,6 +194,7 @@ export const DEFAULT_GRANULAR_PERMISSIONS: RolePermissionsConfig = {
     "manage_teachers",
     "manage_students",
     "manage_announcements",
+    "manage_grades",
     "manage_maintenance_mode",
     "access_classroom",
   ],
@@ -181,9 +205,10 @@ export const DEFAULT_GRANULAR_PERMISSIONS: RolePermissionsConfig = {
     "manage_class_members",
     "manage_students",
     "manage_announcements",
+    "manage_grades",
     "access_classroom",
   ],
-  teacher: ["access_classroom"],
+  teacher: ["create_class", "edit_class", "manage_grades", "access_classroom"],
   student: ["access_classroom"],
 };
 
@@ -229,22 +254,27 @@ export function hasPermission(role: UserRole, permission: string): boolean {
 }
 
 export const attendanceSubmissionSchema = z.object({
-  classId: z.string().min(1).max(32),
+  classId: z.string().min(1).max(60),
+  classCode: z.string().max(40).optional(),
   sessionDate: z.string().min(4).max(32),
+  period: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).default(1),
+  subject: z.string().max(100).optional(),
   records: z
     .array(
       z.object({
-        studentId: z.string().min(1).max(32),
+        studentId: z.string().min(1).max(60),
         status: z.enum(["present", "absent_unexcused", "absent_excused", "late"]),
+        lateMinutes: z.number().int().min(0).max(240).optional(),
+        note: z.string().max(250).optional(),
       })
     )
     .min(1)
-    .max(100),
+    .max(150),
 });
 
 export const examSubmissionSchema = z.object({
-  examId: z.string().min(1).max(32),
-  studentId: z.string().min(1).max(32),
+  examId: z.string().min(1).max(60),
+  studentId: z.string().min(1).max(60),
   answers: z.record(z.string(), z.number().int().min(0).max(10)),
   tabSwitchCount: z.number().int().min(0).max(100),
   durationSeconds: z.number().int().min(0).max(18000),

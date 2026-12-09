@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { CustomClassroomFrame } from "@/components/CustomClassroomFrame";
 import { LiveKitClassroom } from "@/components/LiveKitClassroom";
-import type { UserRole } from "@/lib/security";
+import type { StreamQuality, UserRole } from "@/lib/security";
 import type { SchoolClass } from "@/types/crm";
 
 export interface HamyarRoom {
@@ -66,6 +66,9 @@ interface OnlineClassPanelProps {
   isGhostMode?: boolean;
   classesList?: SchoolClass[];
   checkIntervalMinutes?: number;
+  streamQuality?: StreamQuality;
+  onSendBroadcast?: () => void;
+  onSendLetterTo?: (person: { id: string; name: string }) => void;
   onRoomsUpdated?: (rooms: HamyarRoom[]) => void;
 }
 
@@ -95,6 +98,9 @@ export function OnlineClassPanel({
   isGhostMode = false,
   classesList = [],
   checkIntervalMinutes = 10,
+  streamQuality = "standard",
+  onSendBroadcast,
+  onSendLetterTo,
   onRoomsUpdated,
 }: OnlineClassPanelProps) {
   const [subTab, setSubTab] = useState<"rooms" | "members">("rooms");
@@ -374,11 +380,38 @@ export function OnlineClassPanel({
 
   const handleJoinRoom = async (
     room: HamyarRoom,
-    role: "host" | "attendee"
+    role: "host" | "attendee",
+    preferNative = false
   ) => {
     setJoiningId(room.id);
     setErrorMsg(null);
     try {
+      const shouldPreferNative = preferNative || isGhostMode;
+
+      if (shouldPreferNative) {
+        const lkRes = await fetch("/api/hamyar/livekit-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            roomId: room.id,
+            participantName,
+            externalUserId,
+            role,
+            ttlSeconds: 1200,
+          }),
+        });
+        const lkData = await lkRes.json();
+        if (lkRes.ok && lkData.ok && lkData.livekitUrl && lkData.livekitToken) {
+          setLivekitSession({
+            url: lkData.livekitUrl,
+            token: lkData.livekitToken,
+          });
+          setEmbedUrl(null);
+          setActiveRoomId(room.id);
+          return;
+        }
+      }
+
       // Use full Hamyar Classroom via Embed
       const res = await fetch("/api/hamyar/embed", {
         method: "POST",
@@ -543,6 +576,9 @@ export function OnlineClassPanel({
         isStudentMode={isStudentMode}
         isGhostMode={isGhostMode}
         checkIntervalMinutes={checkIntervalMinutes}
+        streamQuality={streamQuality}
+        onSendBroadcast={onSendBroadcast}
+        onSendLetterTo={onSendLetterTo}
         onExit={() => {
           setLivekitSession(null);
           setActiveRoomId(null);
@@ -565,6 +601,8 @@ export function OnlineClassPanel({
         isStudentMode={isStudentMode}
         isGhostMode={isGhostMode}
         checkIntervalMinutes={checkIntervalMinutes}
+        onSendBroadcast={onSendBroadcast}
+        onSendLetterTo={onSendLetterTo}
         onExit={() => {
           setEmbedUrl(null);
           setActiveRoomId(null);
@@ -1191,7 +1229,7 @@ export function OnlineClassPanel({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
                           onClick={() =>
                             handleJoinRoom(
@@ -1200,7 +1238,7 @@ export function OnlineClassPanel({
                             )
                           }
                           disabled={joiningId === room.id || !canAccessClassroom}
-                          className="flex-1 py-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
+                          className="flex-1 min-w-[160px] py-3 px-3 rounded-xl bg-[#0F766E] hover:bg-[#0B5D56] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
                         >
                           {joiningId === room.id ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -1214,11 +1252,33 @@ export function OnlineClassPanel({
                             : joiningId === room.id
                             ? "در حال اتصال به کلاس..."
                             : isGhostMode
-                            ? "ورود مخفی / ناظر (حالت روح)"
+                            ? "ورود نامرئی (حالت روح)"
                             : isStudentMode
                             ? "ورود به کلاس آنلاین"
                             : "ورود به کلاس (میزبان / دبیر)"}
                         </button>
+                        {!isStudentMode && !isGhostMode && canAccessClassroom && (
+                          <button
+                            type="button"
+                            onClick={() => handleJoinRoom(room, "host", true)}
+                            disabled={joiningId === room.id}
+                            className={`px-3 py-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 border ${
+                              streamQuality !== "standard"
+                                ? "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-500"
+                                : "bg-[#F8F9FB] hover:bg-[#EFF1F5] text-[#111827] border-[#E8EAEF]"
+                            }`}
+                            title="ورود با موتور بومی LiveKit و کیفیت انتخابی"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>
+                              {streamQuality === "ultra"
+                                ? "پخش Full HD"
+                                : streamQuality === "high"
+                                ? "پخش HD"
+                                : "حالت بومی"}
+                            </span>
+                          </button>
+                        )}
                         {!isStudentMode && canDeleteClass && (
                           <button
                             type="button"

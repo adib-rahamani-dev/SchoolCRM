@@ -32,6 +32,8 @@ interface OverviewPanelProps {
   welcomeBanner?: string;
   onNotify?: (state: "updating" | "success" | "error", msg: string) => void;
   onNavigate: (tab: string) => void;
+  onOpenBroadcast?: () => void;
+  onOpenLetter?: () => void;
 }
 
 export function OverviewPanel({
@@ -44,6 +46,8 @@ export function OverviewPanel({
   welcomeBanner = "",
   onNotify,
   onNavigate,
+  onOpenBroadcast,
+  onOpenLetter,
 }: OverviewPanelProps) {
   const openRooms = hamyarRooms.filter((r) => r.state === "open");
   const activeExams = exams.filter((e) => e.status === "active");
@@ -115,13 +119,18 @@ export function OverviewPanel({
               : annTarget === "students"
               ? "students"
               : "all";
+          const isClassCode =
+            annTarget !== "all" &&
+            annTarget !== "teachers" &&
+            annTarget !== "students";
           await fetch("/api/crm/broadcast", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               title: annTitle.trim(),
               body: annBody.trim(),
-              targetRole: broadcastRole,
+              targetRole: isClassCode ? "students" : broadcastRole,
+              targetClassCode: isClassCode ? annTarget : undefined,
               priority: annPriority,
             }),
           }).catch(() => {});
@@ -393,9 +402,34 @@ export function OverviewPanel({
                 onClick={() => onNavigate("reports")}
                 className="w-full p-3.5 rounded-2xl bg-[#F8F9FB] hover:bg-[#EFF1F5] text-right text-sm font-semibold text-[#111827] flex items-center justify-between transition-colors cursor-pointer"
               >
-                <span>صدور کارنامه و رتبه‌بندی</span>
+                <span>ثبت نمره و کارنامه</span>
                 <ArrowLeft className="w-4 h-4 text-[#6B7280]" />
               </button>
+              <button
+                onClick={() => onNavigate("ai-counseling")}
+                className="w-full p-3.5 rounded-2xl bg-gradient-to-l from-[#0F766E]/10 to-teal-50/40 hover:from-[#0F766E]/15 text-right text-sm font-bold text-[#0F766E] flex items-center justify-between transition-colors cursor-pointer"
+              >
+                <span>تحلیل و مشاوره هوشمند (AI)</span>
+                <Sparkles className="w-4 h-4" />
+              </button>
+              {onOpenBroadcast && (
+                <button
+                  onClick={onOpenBroadcast}
+                  className="w-full p-3 rounded-2xl bg-[#F8F9FB] hover:bg-[#EFF1F5] text-right text-xs font-bold text-[#111827] flex items-center justify-between transition-colors cursor-pointer"
+                >
+                  <span>ارسال پیام همگانی فوری روی صفحه</span>
+                  <Megaphone className="w-4 h-4 text-[#0F766E]" />
+                </button>
+              )}
+              {onOpenLetter && (
+                <button
+                  onClick={onOpenLetter}
+                  className="w-full p-3 rounded-2xl bg-[#F8F9FB] hover:bg-[#EFF1F5] text-right text-xs font-bold text-[#111827] flex items-center justify-between transition-colors cursor-pointer"
+                >
+                  <span>ارسال نامه مستقیم تمام‌صفحه</span>
+                  <Send className="w-4 h-4 text-[#0F766E]" />
+                </button>
+              )}
             </div>
           </div>
 

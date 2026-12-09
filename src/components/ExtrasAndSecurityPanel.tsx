@@ -18,15 +18,35 @@ import {
   Loader2,
   Sliders,
   X,
+  HardDrive,
+  RefreshCw,
+  Clock,
 } from "lucide-react";
 import { ROLE_PERMISSIONS, type AuditEvent, type UserRole } from "@/lib/security";
 import {
+  DEFAULT_PERIOD_SCHEDULES,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
+  type PeriodScheduleConfig,
   type SchoolClass,
   type SchoolSettings,
   type Student,
 } from "@/types/crm";
+
+interface StorageStats {
+  totalDbKb: number;
+  snapshotsCount: number;
+  snapshotsKb: number;
+  uploadsCount: number;
+  uploadsKb: number;
+  reportCardsCount: number;
+  reportCardsKb: number;
+  liveAttendanceCount: number;
+  liveAttendanceKb: number;
+  auditLogsCount: number;
+  auditLogsKb: number;
+  examResultsCount: number;
+}
 
 interface ExtrasAndSecurityPanelProps {
   mode: "extras" | "security";
@@ -93,7 +113,92 @@ export function ExtrasAndSecurityPanel({
     settingsDraft.attendanceCheckIntervalMinutes ??
     schoolSettings.attendanceCheckIntervalMinutes ??
     10;
+  const minPresenceMinutes =
+    settingsDraft.minPresenceMinutes ??
+    schoolSettings.minPresenceMinutes ??
+    15;
+  const periodSchedules: PeriodScheduleConfig[] =
+    settingsDraft.periodSchedules ??
+    (schoolSettings.periodSchedules?.length
+      ? schoolSettings.periodSchedules
+      : DEFAULT_PERIOD_SCHEDULES);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  // Admin Storage Cleanup State
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [loadingStorage, setLoadingStorage] = useState(false);
+  const [cleaningTarget, setCleaningTarget] = useState<string | null>(null);
+  const [confirmCleanupTarget, setConfirmCleanupTarget] = useState<string | null>(
+    null
+  );
+
+  const loadStorageStats = async () => {
+    if (!isAdmin) return;
+    setLoadingStorage(true);
+    try {
+      const res = await fetch("/api/crm/storage");
+      const data = await res.json();
+      if (data.ok && data.stats) {
+        setStorageStats(data.stats);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingStorage(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== "security" || !isAdmin) return;
+    let active = true;
+    fetch("/api/crm/storage")
+      .then((r) => r.json())
+      .then((data) => {
+        if (active && data.ok && data.stats) {
+          setStorageStats(data.stats);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mode, isAdmin]);
+
+  const handleCleanupStorage = async (
+    target:
+      | "exam_snapshots"
+      | "exam_uploads"
+      | "exam_media_all"
+      | "report_cards"
+      | "old_attendance"
+      | "audit_logs"
+  ) => {
+    if (!isAdmin || cleaningTarget) return;
+    if (confirmCleanupTarget !== target) {
+      setConfirmCleanupTarget(target);
+      return;
+    }
+    setConfirmCleanupTarget(null);
+    setCleaningTarget(target);
+    try {
+      const res = await fetch("/api/crm/storage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        onNotify?.("success", data.message || "پاکسازی با موفقیت انجام شد.");
+        await loadStorageStats();
+      } else {
+        onNotify?.("error", data.error || "خطا در پاکسازی حافظه.");
+      }
+    } catch {
+      onNotify?.("error", "خطای شبکه در پاکسازی حافظه.");
+    } finally {
+      setCleaningTarget(null);
+    }
+  };
 
   // Assignments State
   const [showAddAssignment, setShowAddAssignment] = useState(false);
@@ -190,8 +295,10 @@ export function ExtrasAndSecurityPanel({
           welcomeBanner: welcomeBanner.trim(),
           allowStudentNameEdit,
           attendanceCheckIntervalMinutes,
+          minPresenceMinutes,
+          periodSchedules,
         },
-        "تنظیمات عمومی مدرسه با موفقیت بروزرسانی شد."
+        "تنظیمات عمومی مدرسه و زمان‌بندی زنگ‌ها با موفقیت بروزرسانی شد."
       );
       if (ok) {
         setSettingsDraft({});
@@ -739,7 +846,7 @@ export function ExtrasAndSecurityPanel({
             </label>
             <div className="pt-2 flex flex-wrap items-center gap-3">
               <label className="font-semibold text-[#6B7280]">
-                بازه زمانی پاپ‌آپ «ضمانت حضور» در کلاس آنلاین (دقیقه):
+                بازه پاپ‌آپ «ضمانت حضور» (دقیقه):
               </label>
               <input
                 type="number"
@@ -757,7 +864,119 @@ export function ExtrasAndSecurityPanel({
                 }
                 className="w-20 px-3 py-1.5 rounded-xl border border-[#E8EAEF] font-mono text-center"
               />
+              <label className="font-semibold text-[#6B7280]">
+                حداقل حضور برای ثبت حاضری (دقیقه):
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={minPresenceMinutes}
+                onChange={(e) =>
+                  setSettingsDraft((prev) => ({
+                    ...prev,
+                    minPresenceMinutes: Math.min(
+                      90,
+                      Math.max(1, Number(e.target.value) || 15)
+                    ),
+                  }))
+                }
+                className="w-20 px-3 py-1.5 rounded-xl border border-[#E8EAEF] font-mono text-center"
+              />
             </div>
+
+            <div className="w-full pt-3 border-t border-[#E8EAEF] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#111827] inline-flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-[#0F766E]" />
+                  تنظیم ساعت شروع، پایان و مهلت تاخیر زنگ‌های درسی (تهران)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettingsDraft((prev) => ({
+                      ...prev,
+                      periodSchedules: DEFAULT_PERIOD_SCHEDULES,
+                    }))
+                  }
+                  className="text-[11px] font-bold text-[#0F766E] hover:underline cursor-pointer"
+                >
+                  بازگشت به پیش‌فرض
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {periodSchedules.map((p, idx) => (
+                  <div
+                    key={p.id}
+                    className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] space-y-2"
+                  >
+                    <div className="font-bold text-[#0F766E]">{p.label}</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="block text-[10px] text-[#6B7280] mb-0.5">
+                          شروع
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={p.startTime}
+                          onChange={(e) => {
+                            const next = [...periodSchedules];
+                            next[idx] = { ...p, startTime: e.target.value };
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              periodSchedules: next,
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded-lg border border-[#E8EAEF] bg-white font-mono text-center"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#6B7280] mb-0.5">
+                          پایان
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={p.endTime}
+                          onChange={(e) => {
+                            const next = [...periodSchedules];
+                            next[idx] = { ...p, endTime: e.target.value };
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              periodSchedules: next,
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded-lg border border-[#E8EAEF] bg-white font-mono text-center"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-[#6B7280]">مهلت تاخیر (دقیقه):</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={45}
+                        value={p.graceMinutes}
+                        onChange={(e) => {
+                          const next = [...periodSchedules];
+                          next[idx] = {
+                            ...p,
+                            graceMinutes: Math.max(0, Math.min(45, Number(e.target.value) || 0)),
+                          };
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            periodSchedules: next,
+                          }));
+                        }}
+                        className="w-16 px-2 py-1 rounded-lg border border-[#E8EAEF] bg-white font-mono text-center"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={savingSettings}
@@ -861,6 +1080,127 @@ export function ExtrasAndSecurityPanel({
           </a>
         </div>
       </div>
+
+      {/* Admin Memory & Storage Cleanup Center */}
+      {isAdmin && (
+        <div className="card-clean p-5 space-y-4 text-xs border-rose-200/70">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-extrabold inline-flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-[#0F766E]" />
+                مدیریت و پاکسازی حافظه سیستم (مخصوص مدیر کل)
+              </h3>
+              <p className="text-[11px] text-[#6B7280] mt-0.5">
+                حذف عکس‌های وب‌کم دانش‌آموزان در آزمون‌ها، فایل‌های بارگذاری‌شده و پاکسازی بخش‌های سنگین دیتابیس با حفظ ساختار کلاس‌ها و کاربران.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {storageStats && (
+                <span className="px-3 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-bold tabular-nums">
+                  حجم کل دیتابیس: {storageStats.totalDbKb.toLocaleString("fa-IR")} KB
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={loadStorageStats}
+                disabled={loadingStorage}
+                className="p-2 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] cursor-pointer disabled:opacity-50"
+                title="بروزرسانی آمار حافظه"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${loadingStorage ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {[
+              {
+                target: "exam_snapshots" as const,
+                title: "عکس‌های وب‌کم دانش‌آموزان در آزمون",
+                stat: storageStats
+                  ? `${storageStats.snapshotsCount} تصویر (${storageStats.snapshotsKb} KB)`
+                  : "در حال محاسبه...",
+                btnLabel: "پاکسازی تصاویر آزمون",
+              },
+              {
+                target: "exam_uploads" as const,
+                title: "فایل‌ها و پاسخ‌برگ‌های بارگذاری‌شده",
+                stat: storageStats
+                  ? `${storageStats.uploadsCount} فایل (${storageStats.uploadsKb} KB)`
+                  : "در حال محاسبه...",
+                btnLabel: "پاکسازی فایل‌های آپلودی",
+              },
+              {
+                target: "exam_media_all" as const,
+                title: "پاکسازی یکجا مدیای آزمون‌ها (عکس + فایل)",
+                stat: storageStats
+                  ? `${storageStats.examResultsCount} کارنامه آزمونی`
+                  : "در حال محاسبه...",
+                btnLabel: "حذف تمام مدیای آزمون‌ها",
+              },
+              {
+                target: "report_cards" as const,
+                title: "نمرات دروس و کارنامه‌های ثبت‌شده",
+                stat: storageStats
+                  ? `${storageStats.reportCardsCount} ردیف نمره (${storageStats.reportCardsKb} KB)`
+                  : "در حال محاسبه...",
+                btnLabel: "پاکسازی کارنامه‌ها",
+              },
+              {
+                target: "old_attendance" as const,
+                title: "سوابق تردد آنلاین و لیست‌های حضور",
+                stat: storageStats
+                  ? `${storageStats.liveAttendanceCount} رکورد (${storageStats.liveAttendanceKb} KB)`
+                  : "در حال محاسبه...",
+                btnLabel: "پاکسازی سوابق حضور",
+              },
+              {
+                target: "audit_logs" as const,
+                title: "لاگ‌های امنیتی و ممیزی قدیمی",
+                stat: storageStats
+                  ? `${storageStats.auditLogsCount} رویداد (${storageStats.auditLogsKb} KB)`
+                  : "در حال محاسبه...",
+                btnLabel: "پاکسازی لاگ‌ها",
+              },
+            ].map((item) => {
+              const isConfirming = confirmCleanupTarget === item.target;
+              const isBusy = cleaningTarget === item.target;
+              return (
+                <div
+                  key={item.target}
+                  className="p-3.5 rounded-2xl bg-[#F8F9FB] border border-[#E8EAEF] flex flex-col justify-between gap-2.5"
+                >
+                  <div>
+                    <div className="font-bold text-[#111827]">{item.title}</div>
+                    <div className="text-[11px] text-[#6B7280] mt-1 tabular-nums">
+                      {item.stat}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(cleaningTarget)}
+                    onClick={() => handleCleanupStorage(item.target)}
+                    className={`w-full py-2 rounded-xl font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors ${
+                      isConfirming
+                        ? "bg-rose-600 text-white"
+                        : "bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
+                    }`}
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    {isConfirming ? "کلیک مجدد برای تایید حذف" : item.btnLabel}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* RBAC Matrix */}
       <div className="bg-white border border-[#E4E2DA] rounded-xl p-5 space-y-3">
