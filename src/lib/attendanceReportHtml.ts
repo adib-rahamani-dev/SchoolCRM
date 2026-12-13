@@ -6,6 +6,8 @@ export interface AttendanceReportRow {
   nationalId: string;
   classCode: string;
   className: string;
+  periodKey: string;
+  periodLabel: string;
   persianDate: string;
   status: ReportAttendanceStatus;
   durationSeconds: number;
@@ -66,6 +68,13 @@ export function buildStandaloneAttendanceHtml(
   const uniqueClasses = Array.from(
     new Set(options.rows.map((r) => r.classCode).filter(Boolean))
   ).sort();
+  const uniquePeriods = Array.from(
+    new Map(
+      options.rows
+        .filter((r) => r.periodKey)
+        .map((r) => [r.periodKey, r.periodLabel])
+    ).entries()
+  ).sort((a, b) => a[0].localeCompare(b[0], "en", { numeric: true }));
 
   const totalCount = options.rows.length;
   const presentCount = options.rows.filter((r) => r.status === "present").length;
@@ -80,13 +89,14 @@ export function buildStandaloneAttendanceHtml(
   const rowsHtml = options.rows
     .map((r) => {
       const statusLabel = STATUS_LABELS[r.status];
-      return `<tr data-class="${escapeHtml(r.classCode)}" data-status="${r.status}" data-search="${escapeHtml(
-        `${r.studentName} ${r.nationalId} ${r.classCode} ${r.className}`.toLowerCase()
+      return `<tr data-class="${escapeHtml(r.classCode)}" data-period="${escapeHtml(r.periodKey)}" data-status="${r.status}" data-search="${escapeHtml(
+        `${r.studentName} ${r.nationalId} ${r.classCode} ${r.className} ${r.periodLabel}`.toLowerCase()
       )}">
         <td class="num">${toPersianDigits(r.rowNumber)}</td>
         <td class="bold">${escapeHtml(r.studentName)}</td>
         <td class="mono">${escapeHtml(r.nationalId || "—")}</td>
         <td><span class="class-pill">${escapeHtml(r.className || r.classCode)}</span></td>
+        <td><span class="period-pill">${escapeHtml(r.periodLabel)}</span></td>
         <td>${escapeHtml(r.persianDate)}</td>
         <td><span class="badge badge-${r.status}">${statusLabel}</span></td>
         <td class="duration">${escapeHtml(r.durationLabel)}</td>
@@ -96,6 +106,12 @@ export function buildStandaloneAttendanceHtml(
 
   const classOptionsHtml = uniqueClasses
     .map((c) => `<option value="${escapeHtml(c)}">کلاس ${escapeHtml(c)}</option>`)
+    .join("");
+  const periodOptionsHtml = uniquePeriods
+    .map(
+      ([key, label]) =>
+        `<option value="${escapeHtml(key)}">${escapeHtml(label)}</option>`
+    )
     .join("");
 
   const safeTitle = escapeHtml(options.title);
@@ -269,6 +285,16 @@ export function buildStandaloneAttendanceHtml(
       font-size: 12px;
       font-weight: 700;
     }
+    .period-pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 8px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
     .badge {
       display: inline-block;
       padding: 3px 10px;
@@ -322,6 +348,10 @@ export function buildStandaloneAttendanceHtml(
           <option value="all">همه کلاس‌ها</option>
           ${classOptionsHtml}
         </select>
+        <select id="filter-period" class="select" onchange="applyFilters()">
+          <option value="all">همه زنگ‌ها</option>
+          ${periodOptionsHtml}
+        </select>
         <select id="filter-status" class="select" onchange="applyFilters()">
           <option value="all">همه وضعیت‌ها</option>
           <option value="present">حاضر</option>
@@ -342,13 +372,14 @@ export function buildStandaloneAttendanceHtml(
               <th>نام و نام خانوادگی</th>
               <th>کد ملی / شناسه</th>
               <th>کلاس</th>
+              <th>زنگ</th>
               <th>تاریخ</th>
               <th>وضعیت حضور</th>
               <th>مدت زمان حضور</th>
             </tr>
           </thead>
           <tbody id="table-body">
-            ${rowsHtml || '<tr><td colspan="7" class="empty-row">داده‌ای برای نمایش وجود ندارد.</td></tr>'}
+            ${rowsHtml || '<tr><td colspan="8" class="empty-row">داده‌ای برای نمایش وجود ندارد.</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -364,16 +395,19 @@ export function buildStandaloneAttendanceHtml(
     function applyFilters() {
       var q = (document.getElementById('filter-search').value || '').trim().toLowerCase();
       var cls = document.getElementById('filter-class').value;
+      var per = document.getElementById('filter-period').value;
       var st = document.getElementById('filter-status').value;
       var rows = document.querySelectorAll('#table-body tr[data-status]');
       var total = 0, present = 0, absent = 0, late = 0, excused = 0;
 
       rows.forEach(function(row) {
         var rowCls = row.getAttribute('data-class') || '';
+        var rowPer = row.getAttribute('data-period') || '';
         var rowSt = row.getAttribute('data-status') || '';
         var rowSearch = row.getAttribute('data-search') || '';
         var show =
           (cls === 'all' || rowCls === cls) &&
+          (per === 'all' || rowPer === per) &&
           (st === 'all' || rowSt === st) &&
           (!q || rowSearch.indexOf(q) !== -1);
 
@@ -404,7 +438,7 @@ export function buildStandaloneAttendanceHtml(
     }
 
     function downloadExcelCsv() {
-      var headers = ['ردیف','نام و نام خانوادگی','کد ملی / شناسه','کلاس','تاریخ','وضعیت حضور','مدت زمان حضور'];
+      var headers = ['ردیف','نام و نام خانوادگی','کد ملی / شناسه','کلاس','زنگ','تاریخ','وضعیت حضور','مدت زمان حضور'];
       var lines = [headers.map(csvCell).join(',')];
       var rows = document.querySelectorAll('#table-body tr[data-status]');
       var idx = 0;
@@ -419,7 +453,8 @@ export function buildStandaloneAttendanceHtml(
           cells[3].textContent,
           cells[4].textContent,
           cells[5].textContent,
-          cells[6].textContent
+          cells[6].textContent,
+          cells[7].textContent
         ].map(csvCell).join(','));
       });
       var blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8;' });

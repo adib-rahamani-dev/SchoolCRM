@@ -84,9 +84,7 @@ export function AttendancePanel({
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getTehranDateKey()
   );
-  const [selectedPeriod, setSelectedPeriod] = useState<
-    "all" | "1" | "2" | "3" | "4"
-  >("all");
+  const [selectedPeriod, setSelectedPeriod] = useState<string>("all");
   const [manualPeriod, setManualPeriod] = useState<PeriodNumber>(() =>
     getDefaultTehranPeriod(null, periodSchedules)
   );
@@ -188,6 +186,33 @@ export function AttendancePanel({
       clearInterval(timer);
     };
   }, [loadLiveRecords, selectedDate]);
+
+  const availablePeriods = useMemo(() => {
+    const map = new Map<number, { id: number; label: string; range: string }>();
+    periods.forEach((p) => {
+      map.set(p.id, { id: p.id, label: p.label, range: p.range });
+    });
+    liveRecords.forEach((r) => {
+      if (typeof r.period === "number" && r.period > 0 && !map.has(r.period)) {
+        map.set(r.period, { id: r.period, label: `زنگ ${r.period}`, range: "" });
+      }
+    });
+    savedSheets.forEach((sh) => {
+      if (typeof sh.period === "number" && sh.period > 0 && !map.has(sh.period)) {
+        map.set(sh.period, { id: sh.period, label: `زنگ ${sh.period}`, range: "" });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.id - b.id);
+  }, [periods, liveRecords, savedSheets]);
+
+  const getPeriodLabelFa = useCallback(
+    (periodVal: number | null | undefined): string => {
+      if (!periodVal || periodVal <= 0) return "سایر / نامشخص";
+      const found = availablePeriods.find((p) => p.id === periodVal);
+      return found ? found.label : `زنگ ${periodVal}`;
+    },
+    [availablePeriods]
+  );
 
   const isAllClasses = selectedClassCode === "ALL";
 
@@ -440,7 +465,7 @@ export function AttendancePanel({
         const tot = r.verifications?.length ?? 0;
         const clsLabel = r.classCode || r.roomTitle;
         return `"${r.participantName}","${clsLabel}","${
-          r.period ?? "—"
+          r.period ? getPeriodLabelFa(r.period) : "—"
         }","${formatTimeFa(r.enteredAt)}","${formatTimeFa(r.exitedAt)}",${
           r.lateMinutes ?? 0
         },"${formatPresenceDurationFa(r.durationSeconds)}","${conf}/${tot}","${getLiveStatusLabelFa(r)}"`;
@@ -474,76 +499,120 @@ export function AttendancePanel({
       : students.filter((s) => s.classCode === selectedClassCode);
 
     const persianDateStr = getTehranPersianDate(selectedDate);
-    const rows: AttendanceReportRow[] = targetStudents.map((st, idx) => {
+    const rows: AttendanceReportRow[] = [];
+    let rowNum = 0;
+
+    targetStudents.forEach((st) => {
       const clsObj = targetClasses.find(
         (c) => c.code.toLowerCase() === st.classCode.toLowerCase()
       );
-      const matchingLive = liveRecords.filter((r) => {
-        const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
-        if (recDate !== selectedDate) return false;
-        if (!exportAll && selectedPeriod !== "all" && r.period !== Number(selectedPeriod)) {
-          return false;
-        }
-        return (
-          r.participantId === st.id ||
-          r.participantName.trim() === st.name.trim()
+      const classNameLabel =
+        clsObj?.title || st.className || `کلاس ${st.classCode}`;
+
+      // Determine which periods apply to this student's class on selectedDate
+      let periodKeysToEmit: number[] = [];
+      if (selectedPeriod !== "all") {
+        periodKeysToEmit = [Number(selectedPeriod)];
+      } else {
+        const clsPeriodSet = new Set<number>();
+        liveRecords.forEach((r) => {
+          const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
+          if (recDate !== selectedDate) return;
+          const matchesCls =
+            r.classCode?.toLowerCase() === st.classCode.toLowerCase() ||
+            r.roomTitle.toLowerCase().includes(st.classCode.toLowerCase());
+          if (matchesCls) {
+            clsPeriodSet.add(typeof r.period === "number" && r.period > 0 ? r.period : 0);
+          }
+        });
+        savedSheets.forEach((sh) => {
+          if (
+            sh.sessionDate === selectedDate &&
+            sh.classCode.toLowerCase() === st.classCode.toLowerCase()
+          ) {
+            clsPeriodSet.add(sh.period);
+          }
+        });
+        periodKeysToEmit =
+          clsPeriodSet.size > 0
+            ? Array.from(clsPeriodSet).sort((a, b) => a - b)
+            : [0];
+      }
+
+      periodKeysToEmit.forEach((pNum) => {
+        rowNum += 1;
+        const matchingLive = liveRecords.filter((r) => {
+          const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
+          if (recDate !== selectedDate) return false;
+          if (pNum > 0 && r.period !== pNum) return false;
+          if (pNum === 0 && r.period && r.period > 0) return false;
+          return (
+            r.participantId === st.id ||
+            r.participantName.trim() === st.name.trim()
+          );
+        });
+
+        const totalDurationSec = matchingLive.reduce(
+          (maxSec, r) => (r.durationSeconds > maxSec ? r.durationSeconds : maxSec),
+          0
         );
-      });
+        const hasLateLive = matchingLive.some(
+          (r) =>
+            (r.lateMinutes ?? 0) > 0 ||
+            (r.status === "completed" &&
+              r.durationSeconds < minDurationMinutes * 60)
+        );
 
-      const totalDurationSec = matchingLive.reduce(
-        (maxSec, r) => (r.durationSeconds > maxSec ? r.durationSeconds : maxSec),
-        0
-      );
-      const hasLateLive = matchingLive.some(
-        (r) =>
-          (r.lateMinutes ?? 0) > 0 ||
-          (r.status === "completed" && r.durationSeconds < minDurationMinutes * 60)
-      );
+        const matchingSheet =
+          pNum > 0
+            ? savedSheets.find(
+                (sh) =>
+                  sh.classCode.toLowerCase() === st.classCode.toLowerCase() &&
+                  sh.sessionDate === selectedDate &&
+                  sh.period === pNum
+              )
+            : undefined;
+        const manualEntry = matchingSheet?.records.find(
+          (r) => r.studentId === st.id
+        );
 
-      // Check manual attendance sheet override for this student on selectedDate
-      const matchingSheets = savedSheets.filter(
-        (sh) =>
-          sh.classCode.toLowerCase() === st.classCode.toLowerCase() &&
-          sh.sessionDate === selectedDate &&
-          (selectedPeriod !== "all" ? sh.period === Number(selectedPeriod) : true)
-      );
-      let manualEntry:
-        | { status: AttendanceStatus; lateMinutes?: number }
-        | undefined;
-      for (const sh of matchingSheets) {
-        const found = sh.records.find((r) => r.studentId === st.id);
-        if (found) {
-          manualEntry = found;
-          break;
+        let finalStatus: ReportAttendanceStatus = "absent";
+        if (manualEntry) {
+          if (manualEntry.status === "present") finalStatus = "present";
+          else if (manualEntry.status === "late") finalStatus = "late";
+          else if (manualEntry.status === "absent_excused") finalStatus = "excused";
+          else finalStatus = "absent";
+        } else if (matchingLive.length > 0) {
+          finalStatus = hasLateLive ? "late" : "present";
         }
-      }
 
-      let finalStatus: ReportAttendanceStatus = "absent";
-      if (manualEntry) {
-        if (manualEntry.status === "present") finalStatus = "present";
-        else if (manualEntry.status === "late") finalStatus = "late";
-        else if (manualEntry.status === "absent_excused") finalStatus = "excused";
-        else finalStatus = "absent";
-      } else if (matchingLive.length > 0) {
-        finalStatus = hasLateLive ? "late" : "present";
-      }
+        const periodLabel =
+          pNum > 0 ? getPeriodLabelFa(pNum) : "ثبت‌نشده";
 
-      return {
-        rowNumber: idx + 1,
-        studentName: st.name,
-        nationalId: st.nationalId || st.studentCode,
-        classCode: st.classCode,
-        className: clsObj?.title || st.className || `کلاس ${st.classCode}`,
-        persianDate: persianDateStr,
-        status: finalStatus,
-        durationSeconds: totalDurationSec,
-        durationLabel: formatPresenceDurationFa(totalDurationSec),
-      };
+        rows.push({
+          rowNumber: rowNum,
+          studentName: st.name,
+          nationalId: st.nationalId || st.studentCode,
+          classCode: st.classCode,
+          className: classNameLabel,
+          periodKey: String(pNum),
+          periodLabel,
+          persianDate: persianDateStr,
+          status: finalStatus,
+          durationSeconds: totalDurationSec,
+          durationLabel: formatPresenceDurationFa(totalDurationSec),
+        });
+      });
     });
 
-    const scopeLabel = exportAll
-      ? `همه کلاس‌ها (${targetClasses.length} کلاس)`
-      : `کلاس ${selectedClassCode}`;
+    const periodSuffix =
+      selectedPeriod !== "all"
+        ? ` — ${getPeriodLabelFa(Number(selectedPeriod))}`
+        : " — همه زنگ‌ها";
+    const scopeLabel =
+      (exportAll
+        ? `همه کلاس‌ها (${targetClasses.length} کلاس)`
+        : `کلاس ${selectedClassCode}`) + periodSuffix;
     const html = buildStandaloneAttendanceHtml({
       title: `گزارش حضور و غیاب — ${scopeLabel}`,
       persianDate: persianDateStr,
@@ -556,12 +625,13 @@ export function AttendancePanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `attendance-report-${exportAll ? "all-classes" : selectedClassCode}-${selectedDate}.html`;
+    const pSlug = selectedPeriod !== "all" ? `-p${selectedPeriod}` : "";
+    a.download = `attendance-report-${exportAll ? "all-classes" : selectedClassCode}${pSlug}-${selectedDate}.html`;
     a.click();
     URL.revokeObjectURL(url);
     onAuditLog(
       "خروجی گزارش HTML حضور و غیاب",
-      `${scopeLabel} • تاریخ ${persianDateStr} (${rows.length} دانش‌آموز)`
+      `${scopeLabel} • تاریخ ${persianDateStr} (${rows.length} ردیف)`
     );
   };
 
@@ -687,6 +757,20 @@ export function AttendancePanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedPeriod}
+              onChange={(e) => setSelectedPeriod(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] text-xs font-semibold cursor-pointer"
+              title="انتخاب زنگ"
+            >
+              <option value="all">همه زنگ‌ها</option>
+              {availablePeriods.map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.label}
+                  {p.range ? ` (${p.range})` : ""}
+                </option>
+              ))}
+            </select>
             {classes.length > 0 && (
               <>
                 <button
@@ -744,6 +828,8 @@ export function AttendancePanel({
                 (r) =>
                   (r.tehranDate || getTehranDateKey(r.enteredAt)) ===
                     selectedDate &&
+                  (selectedPeriod === "all" ||
+                    r.period === Number(selectedPeriod)) &&
                   (r.classCode?.toLowerCase() === cls.code.toLowerCase() ||
                     r.roomTitle.toLowerCase().includes(cls.code.toLowerCase()))
               );
@@ -946,17 +1032,14 @@ export function AttendancePanel({
               />
               <select
                 value={selectedPeriod}
-                onChange={(e) =>
-                  setSelectedPeriod(
-                    e.target.value as "all" | "1" | "2" | "3" | "4"
-                  )
-                }
+                onChange={(e) => setSelectedPeriod(e.target.value)}
                 className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] font-semibold"
               >
                 <option value="all">همه زنگ‌ها</option>
-                {periods.map((p) => (
+                {availablePeriods.map((p) => (
                   <option key={p.id} value={String(p.id)}>
-                    {p.label} ({p.range})
+                    {p.label}
+                    {p.range ? ` (${p.range})` : ""}
                   </option>
                 ))}
               </select>
