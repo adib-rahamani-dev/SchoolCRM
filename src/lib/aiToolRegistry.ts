@@ -1498,18 +1498,24 @@ const replyToAiMessageTool = defineTool({
     db.aiMessageQueue = queue;
 
     const assistantMsg: AiChatMessage = {
-      id: `msg-${Date.now()}-muse`,
+      id: `msg-muse-${item.id}`,
       role: "assistant",
       content: cleanReply,
       createdAt: now,
       source: "external_agent",
+      queueMessageId: item.id,
       ...(actions.length > 0 ? { executedActions: actions } : {}),
     };
 
     const existingHistory = db.aiChatHistories?.[item.userId] ?? [];
+    const alreadyPresent = existingHistory.some(
+      (m) => m.queueMessageId === item.id || m.id === assistantMsg.id
+    );
     db.aiChatHistories = {
       ...(db.aiChatHistories ?? {}),
-      [item.userId]: [...existingHistory, assistantMsg].slice(-50),
+      [item.userId]: alreadyPresent
+        ? existingHistory
+        : [...existingHistory, assistantMsg].slice(-50),
     };
 
     db.directLetters = [

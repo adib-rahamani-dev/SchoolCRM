@@ -71,8 +71,8 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevMsgCountRef = useRef<number>(0);
 
   const roleMeta = getRoleMeta(userRole);
 
@@ -82,44 +82,53 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
     return () => window.removeEventListener("schoolcrm:open-ai", onOpen);
   }, []);
 
-  useEffect(() => {
-    if (!open || loaded) return;
-    fetch("/api/v1/ai-agent/chat")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.messages) setMessages(data.messages);
-        if (Array.isArray(data?.pendingMessages)) {
-          setPendingMessages(data.pendingMessages);
+  const syncFromServer = async () => {
+    try {
+      const res = await fetch("/api/v1/ai-agent/chat", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.messages)) {
+        setMessages((prev) => {
+          const serverMsgs = data.messages as AiChatMessage[];
+          const optimistic = prev.filter(
+            (m) =>
+              m.id.startsWith("optimistic-") &&
+              !serverMsgs.some((sm) => sm.role === m.role && sm.content === m.content)
+          );
+          return [...serverMsgs, ...optimistic];
+        });
+      }
+      if (Array.isArray(data?.pendingMessages)) {
+        setPendingMessages(data.pendingMessages);
+        if (data.pendingMessages.length === 0) {
+          setQueuedNotice(null);
         }
-        setLoaded(true);
-      })
-      .catch(() => setLoaded(true));
-  }, [open, loaded]);
+      }
+    } catch {
+      // ignore transient network errors during background poll
+    }
+  };
 
   useEffect(() => {
-    if (!open || pendingMessages.length === 0) return;
+    if (!open) return;
+    void syncFromServer();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const intervalMs = pendingMessages.length > 0 ? 3000 : 10000;
     const timer = setInterval(() => {
-      fetch("/api/v1/ai-agent/chat", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (data?.messages) setMessages(data.messages);
-          if (Array.isArray(data?.pendingMessages)) {
-            setPendingMessages(data.pendingMessages);
-            if (data.pendingMessages.length === 0) {
-              setQueuedNotice(null);
-            }
-          }
-        })
-        .catch(() => {});
-    }, 4000);
+      void syncFromServer();
+    }, intervalMs);
     return () => clearInterval(timer);
   }, [open, pendingMessages.length]);
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && (messages.length > prevMsgCountRef.current || open)) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, pendingMessages.length, open, loading]);
+    prevMsgCountRef.current = messages.length;
+  }, [messages.length, pendingMessages.length, open, loading]);
 
   function dispatchRefreshAndJump(action: AiExecutedAction, navigate = false) {
     window.dispatchEvent(
@@ -140,6 +149,13 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
     const text = (overrideText ?? input).trim();
     if (!text || loading) return;
     if (!overrideText) setInput("");
+    const optimisticMsg: AiChatMessage = {
+      id: `optimistic-${Date.now()}`,
+      role: "user",
+      content: text,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
     setLoading(true);
     try {
       const res = await fetch("/api/v1/ai-agent/chat", {

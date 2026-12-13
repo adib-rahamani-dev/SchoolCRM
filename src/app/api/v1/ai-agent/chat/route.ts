@@ -148,17 +148,69 @@ export async function GET(req: NextRequest) {
     cfg?.mode === "external_llm" && cfg?.agentApiKey?.trim() && cfg?.agentBaseUrl?.trim()
       ? "external_llm"
       : "muse_queue";
-  const messages = db.aiChatHistories?.[actorId] ?? [];
+
+  const baseMessages = [...(db.aiChatHistories?.[actorId] ?? [])];
+  const seenQueueIds = new Set(
+    baseMessages
+      .map((m) => m.queueMessageId)
+      .filter((id): id is string => Boolean(id))
+  );
+  const seenIds = new Set(baseMessages.map((m) => m.id));
+
+  // Reconcile any answered queue items for actorId so Muse replies are never missing
+  const answeredForActor = (db.aiMessageQueue ?? []).filter(
+    (q) => q.userId === actorId && q.status === "answered" && q.replyText
+  );
+  for (const q of answeredForActor) {
+    const expectedId = `msg-muse-${q.id}`;
+    const alreadyHasSameReply = baseMessages.some(
+      (m) =>
+        m.role === "assistant" &&
+        m.content === q.replyText &&
+        Math.abs(
+          new Date(m.createdAt).getTime() -
+            new Date(q.answeredAt || q.createdAt).getTime()
+        ) < 60_000
+    );
+    if (!seenQueueIds.has(q.id) && !seenIds.has(expectedId) && !alreadyHasSameReply) {
+      baseMessages.push({
+        id: expectedId,
+        role: "assistant",
+        content: q.replyText!,
+        createdAt: q.answeredAt || q.createdAt,
+        source: "external_agent",
+        queueMessageId: q.id,
+        ...(q.executedActions && q.executedActions.length > 0
+          ? { executedActions: q.executedActions }
+          : {}),
+      });
+      seenQueueIds.add(q.id);
+      seenIds.add(expectedId);
+    }
+  }
+
+  baseMessages.sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+
   const pendingMessages = (db.aiMessageQueue ?? []).filter(
     (m) => m.userId === actorId && m.status === "pending"
   );
-  return NextResponse.json({
-    userId: actorId,
-    role: auth.actorRole ?? resolveAiToolRole(auth.session?.role),
-    mode: effectiveMode,
-    messages,
-    pendingMessages,
-  });
+
+  return NextResponse.json(
+    {
+      userId: actorId,
+      role: auth.actorRole ?? resolveAiToolRole(auth.session?.role),
+      mode: effectiveMode,
+      messages: baseMessages,
+      pendingMessages,
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    }
+  );
 }
 
 export async function POST(req: NextRequest) {

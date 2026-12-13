@@ -84,6 +84,7 @@ export interface AiChatMessage {
   content: string;
   createdAt: string;
   source?: "internal" | "external_agent";
+  queueMessageId?: string;
   executedActions?: AiExecutedAction[];
   pendingAction?: AiPendingAction | null;
 }
