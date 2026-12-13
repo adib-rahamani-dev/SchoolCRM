@@ -140,6 +140,47 @@ export async function POST(request: Request) {
     const ip = getClientIpFromRequest(request);
     const userAgent = getUserAgentFromRequest(request);
 
+    // Guard against cold/empty client state or stale localStorage wiping live school data
+    if (
+      body &&
+      typeof body === "object" &&
+      (Array.isArray(body.students) ||
+        Array.isArray(body.customStudents) ||
+        Array.isArray(body.classes) ||
+        Array.isArray(body.customClasses))
+    ) {
+      const currentDb = await readSchoolDb();
+      const existingStudentsCount = resolveStudentsList(currentDb).length;
+      const existingClassesCount = resolveClassesList(currentDb).length;
+      const dropsStudents =
+        (Array.isArray(body.students) &&
+          existingStudentsCount > 0 &&
+          body.students.length < existingStudentsCount * 0.5) ||
+        (Array.isArray(body.customStudents) &&
+          currentDb.customStudents.length > 0 &&
+          body.customStudents.length < currentDb.customStudents.length * 0.5);
+      const dropsClasses =
+        (Array.isArray(body.classes) &&
+          existingClassesCount > 0 &&
+          body.classes.length < existingClassesCount * 0.5) ||
+        (Array.isArray(body.customClasses) &&
+          currentDb.customClasses.length > 0 &&
+          body.customClasses.length < currentDb.customClasses.length * 0.5);
+
+      const confirmedByAdmin =
+        body.confirmDestructiveReset === true && session?.role === "admin";
+      if ((dropsStudents || dropsClasses) && !confirmedByAdmin) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "درخواست بازنویسی دسته‌جمعی بیش از ۵۰٪ اطلاعات دانش‌آموزان یا کلاس‌ها مسدود شد. برای بازنشانی مخرب، تایید صریح مدیر کل (confirmDestructiveReset: true) الزامی است.",
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     if (body?.type === "announcement") {
       if (!session) {
         return NextResponse.json(

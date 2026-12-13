@@ -214,223 +214,318 @@ const DEFAULT_SUBJECTS: SubjectDefinition[] = [
   { id: "sub-5", title: "زبان انگلیسی", code: "ENG-1", coefficient: 2, grade: "همه پایه‌ها", teacherName: "محمد طاهرخاني(زبان)" },
 ];
 
-export const DATA_DIR = process.env.VERCEL
-  ? "/tmp/schoolcrm-data"
-  : path.join(process.cwd(), ".data");
-export const DB_FILE = path.join(DATA_DIR, "school-db.json");
+const resolvedDbPath =
+  process.env.SCHOOL_DB_PATH && process.env.SCHOOL_DB_PATH.trim().length > 0
+    ? path.resolve(process.env.SCHOOL_DB_PATH.trim())
+    : path.resolve(process.cwd(), ".data", "school-db.json");
+
+export const DB_FILE = resolvedDbPath;
+export const DATA_DIR = path.dirname(DB_FILE);
+
+const globalForDb = globalThis as typeof globalThis & {
+  __schoolDbPathLogged?: boolean;
+};
+if (!globalForDb.__schoolDbPathLogged) {
+  globalForDb.__schoolDbPathLogged = true;
+  console.info(`[SchoolCRM DB] Resolved DB_FILE path: ${DB_FILE}`);
+}
+
+export function createDefaultDb(): SchoolDbData {
+  return {
+    customExams: [],
+    examOverrides: {},
+    deletedExamIds: [],
+    examResults: [],
+    examAttemptSessions: [],
+    manualAttendanceSheets: [],
+    parentAlerts: [],
+    announcements: [],
+    broadcastMessages: [],
+    directLetters: [],
+    roomChats: {},
+    roomPins: {},
+    subjects: DEFAULT_SUBJECTS,
+    studentScores: [],
+    plainPasswords: {},
+    passwordHashes: {},
+    smsConfig: {
+      provider: "disabled",
+      senderNumber: "",
+      apiKeySet: Boolean(process.env.SMS_API_KEY),
+    },
+    staffOverrides: {},
+    customStaff: [],
+    deletedStaffIds: [],
+    studentOverrides: {},
+    customStudents: [],
+    deletedStudentIds: [],
+    classOverrides: {},
+    customClasses: [],
+    deletedClassIds: [],
+    scheduleSlots: null,
+    assignments: null,
+    auditLogs: null,
+    schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
+    rolePermissions: { ...DEFAULT_GRANULAR_PERMISSIONS },
+    maintenanceMode: { ...DEFAULT_MAINTENANCE_MODE },
+    onlineRoomMeta: {},
+    deletedHamyarRoomIds: [],
+    supervisorProfile: undefined,
+    schemaVersion: 2,
+    aiAgentConfig: { ...DEFAULT_AI_AGENT_CONFIG },
+    aiChatHistories: {},
+    aiCounselingPlans: [],
+    aiStudySessions: [],
+    questionBank: [],
+    examAutosaves: {},
+    reportCardShares: [],
+    tuitionPlans: [],
+    tuitionPayments: [],
+    studentDossiers: {},
+    tickets: [],
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Hydrates a parsed DB object by preserving all existing arrays/records and
+ * only filling in missing top-level keys introduced in newer schema versions.
+ */
+export function hydrateDb(parsed: Partial<SchoolDbData>): SchoolDbData {
+  return {
+    ...parsed,
+    customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
+    examOverrides: isPlainObject(parsed.examOverrides)
+      ? parsed.examOverrides
+      : {},
+    deletedExamIds: Array.isArray(parsed.deletedExamIds)
+      ? parsed.deletedExamIds
+      : [],
+    examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
+    examAttemptSessions: Array.isArray(parsed.examAttemptSessions)
+      ? parsed.examAttemptSessions
+      : [],
+    manualAttendanceSheets: Array.isArray(parsed.manualAttendanceSheets)
+      ? parsed.manualAttendanceSheets
+      : [],
+    parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
+    announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+    broadcastMessages: Array.isArray(parsed.broadcastMessages)
+      ? parsed.broadcastMessages
+      : [],
+    directLetters: Array.isArray(parsed.directLetters)
+      ? parsed.directLetters
+      : [],
+    roomChats: isPlainObject(parsed.roomChats) ? parsed.roomChats : {},
+    roomPins: isPlainObject(parsed.roomPins) ? parsed.roomPins : {},
+    subjects: Array.isArray(parsed.subjects)
+      ? parsed.subjects
+      : DEFAULT_SUBJECTS,
+    studentScores: Array.isArray(parsed.studentScores)
+      ? parsed.studentScores
+      : [],
+    plainPasswords: isPlainObject(parsed.plainPasswords)
+      ? parsed.plainPasswords
+      : {},
+    passwordHashes: isPlainObject(parsed.passwordHashes)
+      ? parsed.passwordHashes
+      : {},
+    smsConfig: parsed.smsConfig ?? {
+      provider: "disabled",
+      senderNumber: "",
+      apiKeySet: Boolean(process.env.SMS_API_KEY),
+    },
+    staffOverrides: isPlainObject(parsed.staffOverrides)
+      ? parsed.staffOverrides
+      : {},
+    customStaff: Array.isArray(parsed.customStaff) ? parsed.customStaff : [],
+    deletedStaffIds: Array.isArray(parsed.deletedStaffIds)
+      ? parsed.deletedStaffIds
+      : [],
+    studentOverrides: isPlainObject(parsed.studentOverrides)
+      ? parsed.studentOverrides
+      : {},
+    customStudents: Array.isArray(parsed.customStudents)
+      ? parsed.customStudents
+      : [],
+    deletedStudentIds: Array.isArray(parsed.deletedStudentIds)
+      ? parsed.deletedStudentIds
+      : [],
+    classOverrides: isPlainObject(parsed.classOverrides)
+      ? parsed.classOverrides
+      : {},
+    customClasses: Array.isArray(parsed.customClasses)
+      ? parsed.customClasses
+      : [],
+    deletedClassIds: Array.isArray(parsed.deletedClassIds)
+      ? parsed.deletedClassIds
+      : [],
+    scheduleSlots: Array.isArray(parsed.scheduleSlots)
+      ? parsed.scheduleSlots
+      : null,
+    assignments: Array.isArray(parsed.assignments)
+      ? parsed.assignments
+      : null,
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : null,
+    schoolSettings: {
+      ...DEFAULT_SCHOOL_SETTINGS,
+      ...(isPlainObject(parsed.schoolSettings) ? parsed.schoolSettings : {}),
+    },
+    rolePermissions: {
+      ...DEFAULT_GRANULAR_PERMISSIONS,
+      ...(isPlainObject(parsed.rolePermissions) ? parsed.rolePermissions : {}),
+    },
+    maintenanceMode: {
+      ...DEFAULT_MAINTENANCE_MODE,
+      ...(isPlainObject(parsed.maintenanceMode) ? parsed.maintenanceMode : {}),
+    },
+    onlineRoomMeta: isPlainObject(parsed.onlineRoomMeta)
+      ? parsed.onlineRoomMeta
+      : {},
+    deletedHamyarRoomIds: Array.isArray(parsed.deletedHamyarRoomIds)
+      ? parsed.deletedHamyarRoomIds
+      : [],
+    supervisorProfile: isPlainObject(parsed.supervisorProfile)
+      ? parsed.supervisorProfile
+      : undefined,
+    schemaVersion:
+      typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 2,
+    aiAgentConfig: {
+      ...DEFAULT_AI_AGENT_CONFIG,
+      ...(isPlainObject(parsed.aiAgentConfig) ? parsed.aiAgentConfig : {}),
+    },
+    aiChatHistories: isPlainObject(parsed.aiChatHistories)
+      ? parsed.aiChatHistories
+      : {},
+    aiCounselingPlans: Array.isArray(parsed.aiCounselingPlans)
+      ? parsed.aiCounselingPlans
+      : [],
+    aiStudySessions: Array.isArray(parsed.aiStudySessions)
+      ? parsed.aiStudySessions
+      : [],
+    questionBank: Array.isArray(parsed.questionBank) ? parsed.questionBank : [],
+    examAutosaves: isPlainObject(parsed.examAutosaves)
+      ? parsed.examAutosaves
+      : {},
+    reportCardShares: Array.isArray(parsed.reportCardShares)
+      ? parsed.reportCardShares
+      : [],
+    tuitionPlans: Array.isArray(parsed.tuitionPlans) ? parsed.tuitionPlans : [],
+    tuitionPayments: Array.isArray(parsed.tuitionPayments)
+      ? parsed.tuitionPayments
+      : [],
+    studentDossiers: isPlainObject(parsed.studentDossiers)
+      ? parsed.studentDossiers
+      : {},
+    tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
+  };
+}
+
+async function quarantineCorruptDbFile(rawContent?: string): Promise<string | null> {
+  try {
+    const backupDir = path.join(DATA_DIR, "backups");
+    await fs.mkdir(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const corruptPath = path.join(backupDir, `corrupt-${stamp}.json`);
+    try {
+      await fs.copyFile(DB_FILE, corruptPath);
+    } catch {
+      if (typeof rawContent === "string") {
+        await fs.writeFile(corruptPath, rawContent, "utf8");
+      } else {
+        return null;
+      }
+    }
+    return corruptPath;
+  } catch {
+    return null;
+  }
+}
+
+async function loadLatestValidBackup(): Promise<{
+  data: SchoolDbData;
+  backupPath: string;
+} | null> {
+  try {
+    const backupDir = path.join(DATA_DIR, "backups");
+    const entries = await fs.readdir(backupDir);
+    const candidates = entries
+      .filter((f) => f.endsWith(".json") && !f.startsWith("corrupt-"))
+      .sort()
+      .reverse();
+
+    for (const fileName of candidates) {
+      const candidatePath = path.join(backupDir, fileName);
+      try {
+        const raw = await fs.readFile(candidatePath, "utf8");
+        const parsed = JSON.parse(raw) as unknown;
+        if (isPlainObject(parsed)) {
+          return {
+            data: hydrateDb(parsed as Partial<SchoolDbData>),
+            backupPath: candidatePath,
+          };
+        }
+      } catch {
+        // Try next older backup
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export async function readSchoolDb(): Promise<SchoolDbData> {
+  let raw: string | undefined;
   try {
-    const raw = await fs.readFile(DB_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Partial<SchoolDbData>;
-    if (parsed.schemaVersion !== 2) {
+    raw = await fs.readFile(DB_FILE, "utf8");
+  } catch (err) {
+    const nodeErr = err as NodeJS.ErrnoException;
+    if (nodeErr?.code === "ENOENT") {
+      const initialDb = createDefaultDb();
+      await writeSchoolDb(initialDb);
+      return initialDb;
+    }
+    const corruptCopy = await quarantineCorruptDbFile();
+    const recovered = await loadLatestValidBackup();
+    if (recovered) {
+      console.error(
+        `[SchoolCRM DB] Failed to read ${DB_FILE} (${nodeErr?.code || "READ_ERROR"}). Quarantined to ${corruptCopy ?? "N/A"} and recovered from backup ${recovered.backupPath}.`
+      );
+      return recovered.data;
+    }
+    throw new Error(
+      `Failed to read school database at ${DB_FILE} (${nodeErr?.code || nodeErr?.message || "unknown error"}) and no valid backup was found in ${path.join(DATA_DIR, "backups")}.`
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isPlainObject(parsed)) {
+      throw new Error("Database JSON root must be a plain object.");
+    }
+    const typedParsed = parsed as Partial<SchoolDbData>;
+    if (typedParsed.schemaVersion !== 2) {
       void createRollingBackup(raw);
     }
-    return {
-      customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
-      examOverrides:
-        parsed.examOverrides && typeof parsed.examOverrides === "object"
-          ? parsed.examOverrides
-          : {},
-      deletedExamIds: Array.isArray(parsed.deletedExamIds)
-        ? parsed.deletedExamIds
-        : [],
-      examResults: Array.isArray(parsed.examResults) ? parsed.examResults : [],
-      examAttemptSessions: Array.isArray(parsed.examAttemptSessions)
-        ? parsed.examAttemptSessions
-        : [],
-      manualAttendanceSheets: Array.isArray(parsed.manualAttendanceSheets)
-        ? parsed.manualAttendanceSheets
-        : [],
-      parentAlerts: Array.isArray(parsed.parentAlerts) ? parsed.parentAlerts : [],
-      announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
-      broadcastMessages: Array.isArray(parsed.broadcastMessages)
-        ? parsed.broadcastMessages
-        : [],
-      directLetters: Array.isArray(parsed.directLetters)
-        ? parsed.directLetters
-        : [],
-      roomChats:
-        parsed.roomChats && typeof parsed.roomChats === "object"
-          ? parsed.roomChats
-          : {},
-      roomPins:
-        parsed.roomPins && typeof parsed.roomPins === "object"
-          ? parsed.roomPins
-          : {},
-      subjects:
-        Array.isArray(parsed.subjects) && parsed.subjects.length > 0
-          ? parsed.subjects
-          : DEFAULT_SUBJECTS,
-      studentScores: Array.isArray(parsed.studentScores)
-        ? parsed.studentScores
-        : [],
-      plainPasswords:
-        parsed.plainPasswords && typeof parsed.plainPasswords === "object"
-          ? parsed.plainPasswords
-          : {},
-      passwordHashes:
-        parsed.passwordHashes && typeof parsed.passwordHashes === "object"
-          ? parsed.passwordHashes
-          : {},
-      smsConfig: parsed.smsConfig || {
-        provider: "disabled",
-        senderNumber: "",
-        apiKeySet: Boolean(process.env.SMS_API_KEY),
-      },
-      staffOverrides:
-        parsed.staffOverrides && typeof parsed.staffOverrides === "object"
-          ? parsed.staffOverrides
-          : {},
-      customStaff: Array.isArray(parsed.customStaff) ? parsed.customStaff : [],
-      deletedStaffIds: Array.isArray(parsed.deletedStaffIds)
-        ? parsed.deletedStaffIds
-        : [],
-      studentOverrides:
-        parsed.studentOverrides && typeof parsed.studentOverrides === "object"
-          ? parsed.studentOverrides
-          : {},
-      customStudents: Array.isArray(parsed.customStudents)
-        ? parsed.customStudents
-        : [],
-      deletedStudentIds: Array.isArray(parsed.deletedStudentIds)
-        ? parsed.deletedStudentIds
-        : [],
-      classOverrides:
-        parsed.classOverrides && typeof parsed.classOverrides === "object"
-          ? parsed.classOverrides
-          : {},
-      customClasses: Array.isArray(parsed.customClasses)
-        ? parsed.customClasses
-        : [],
-      deletedClassIds: Array.isArray(parsed.deletedClassIds)
-        ? parsed.deletedClassIds
-        : [],
-      scheduleSlots: Array.isArray(parsed.scheduleSlots)
-        ? parsed.scheduleSlots
-        : null,
-      assignments: Array.isArray(parsed.assignments)
-        ? parsed.assignments
-        : null,
-      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : null,
-      schoolSettings: {
-        ...DEFAULT_SCHOOL_SETTINGS,
-        ...(parsed.schoolSettings && typeof parsed.schoolSettings === "object"
-          ? parsed.schoolSettings
-          : {}),
-      },
-      rolePermissions: {
-        ...DEFAULT_GRANULAR_PERMISSIONS,
-        ...(parsed.rolePermissions && typeof parsed.rolePermissions === "object"
-          ? parsed.rolePermissions
-          : {}),
-      },
-      maintenanceMode: {
-        ...DEFAULT_MAINTENANCE_MODE,
-        ...(parsed.maintenanceMode && typeof parsed.maintenanceMode === "object"
-          ? parsed.maintenanceMode
-          : {}),
-      },
-      onlineRoomMeta:
-        parsed.onlineRoomMeta && typeof parsed.onlineRoomMeta === "object"
-          ? parsed.onlineRoomMeta
-          : {},
-      deletedHamyarRoomIds: Array.isArray(parsed.deletedHamyarRoomIds)
-        ? parsed.deletedHamyarRoomIds
-        : [],
-      supervisorProfile:
-        parsed.supervisorProfile && typeof parsed.supervisorProfile === "object"
-          ? parsed.supervisorProfile
-          : undefined,
-      schemaVersion: 2,
-      aiAgentConfig: {
-        ...DEFAULT_AI_AGENT_CONFIG,
-        ...(parsed.aiAgentConfig && typeof parsed.aiAgentConfig === "object"
-          ? parsed.aiAgentConfig
-          : {}),
-      },
-      aiChatHistories:
-        parsed.aiChatHistories && typeof parsed.aiChatHistories === "object"
-          ? parsed.aiChatHistories
-          : {},
-      aiCounselingPlans: Array.isArray(parsed.aiCounselingPlans)
-        ? parsed.aiCounselingPlans
-        : [],
-      aiStudySessions: Array.isArray(parsed.aiStudySessions)
-        ? parsed.aiStudySessions
-        : [],
-      questionBank: Array.isArray(parsed.questionBank) ? parsed.questionBank : [],
-      examAutosaves:
-        parsed.examAutosaves && typeof parsed.examAutosaves === "object"
-          ? parsed.examAutosaves
-          : {},
-      reportCardShares: Array.isArray(parsed.reportCardShares)
-        ? parsed.reportCardShares
-        : [],
-      tuitionPlans: Array.isArray(parsed.tuitionPlans) ? parsed.tuitionPlans : [],
-      tuitionPayments: Array.isArray(parsed.tuitionPayments)
-        ? parsed.tuitionPayments
-        : [],
-      studentDossiers:
-        parsed.studentDossiers && typeof parsed.studentDossiers === "object"
-          ? parsed.studentDossiers
-          : {},
-      tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
-    };
-  } catch {
-    return {
-      customExams: [],
-      examOverrides: {},
-      deletedExamIds: [],
-      examResults: [],
-      examAttemptSessions: [],
-      manualAttendanceSheets: [],
-      parentAlerts: [],
-      announcements: [],
-      broadcastMessages: [],
-      directLetters: [],
-      roomChats: {},
-      roomPins: {},
-      subjects: DEFAULT_SUBJECTS,
-      studentScores: [],
-      plainPasswords: {},
-      passwordHashes: {},
-      smsConfig: {
-        provider: "disabled",
-        senderNumber: "",
-        apiKeySet: Boolean(process.env.SMS_API_KEY),
-      },
-      staffOverrides: {},
-      customStaff: [],
-      deletedStaffIds: [],
-      studentOverrides: {},
-      customStudents: [],
-      deletedStudentIds: [],
-      classOverrides: {},
-      customClasses: [],
-      deletedClassIds: [],
-      scheduleSlots: null,
-      assignments: null,
-      auditLogs: null,
-      schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
-      rolePermissions: { ...DEFAULT_GRANULAR_PERMISSIONS },
-      maintenanceMode: { ...DEFAULT_MAINTENANCE_MODE },
-      onlineRoomMeta: {},
-      deletedHamyarRoomIds: [],
-      supervisorProfile: undefined,
-      schemaVersion: 2,
-      aiAgentConfig: { ...DEFAULT_AI_AGENT_CONFIG },
-      aiChatHistories: {},
-      aiCounselingPlans: [],
-      aiStudySessions: [],
-      questionBank: [],
-      examAutosaves: {},
-      reportCardShares: [],
-      tuitionPlans: [],
-      tuitionPayments: [],
-      studentDossiers: {},
-      tickets: [],
-    };
+    return hydrateDb(typedParsed);
+  } catch (parseErr) {
+    const corruptCopy = await quarantineCorruptDbFile(raw);
+    const recovered = await loadLatestValidBackup();
+    if (recovered) {
+      console.error(
+        `[SchoolCRM DB] Corrupt JSON/schema in ${DB_FILE}. Copied to ${corruptCopy ?? "N/A"} and recovered from backup ${recovered.backupPath}.`
+      );
+      return recovered.data;
+    }
+    const reason =
+      parseErr instanceof Error ? parseErr.message : "Invalid JSON/schema";
+    throw new Error(
+      `School database at ${DB_FILE} is unreadable or corrupt (${reason}). Quarantined copy: ${corruptCopy ?? "failed to copy"}. No valid backup exists in ${path.join(DATA_DIR, "backups")}.`
+    );
   }
 }
 
@@ -460,7 +555,11 @@ let writeQueue: Promise<void> = Promise.resolve();
 export async function writeSchoolDb(data: SchoolDbData): Promise<void> {
   const next = writeQueue.then(async () => {
     await fs.mkdir(DATA_DIR, { recursive: true });
-    const payload = JSON.stringify({ ...data, schemaVersion: 2 }, null, 2);
+    const payload = JSON.stringify(
+      { ...data, schemaVersion: data.schemaVersion ?? 2 },
+      null,
+      2
+    );
     const tmpFile = `${DB_FILE}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
     await fs.writeFile(tmpFile, payload, "utf8");
     await fs.rename(tmpFile, DB_FILE);
