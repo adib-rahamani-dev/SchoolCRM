@@ -23,7 +23,10 @@ export function requireSession(
   if (!session) {
     return {
       ok: false,
-      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      response: NextResponse.json(
+        { error: cookie ? "نشست ورود منقضی یا لغو شده است." : "Unauthorized" },
+        { status: 401 }
+      ),
     };
   }
   if (allowedRoles && !allowedRoles.includes(session.role)) {

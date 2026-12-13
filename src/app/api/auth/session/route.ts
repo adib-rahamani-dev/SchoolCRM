@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { readSchoolDb, writeSchoolDb } from "@/lib/db";
+import { readSchoolDb, revokeSessionInDb, writeSchoolDb } from "@/lib/db";
 import {
   appendDbAuditLog,
   getClientIpFromRequest,
@@ -9,6 +9,8 @@ import {
   resolveStudentsList,
 } from "@/lib/rosterServer";
 import {
+  SESSION_TTL_MS,
+  SESSION_TTL_SECONDS,
   signSessionToken,
   verifyPasswordHash,
   verifySessionToken,
@@ -26,12 +28,20 @@ export async function GET(request: Request) {
   if (!match?.[1]) {
     return NextResponse.json({ authenticated: false, session: null });
   }
-  const verified = verifySessionToken(decodeURIComponent(match[1]));
-  if (!verified) {
-    return NextResponse.json({ authenticated: false, session: null });
-  }
-
   const db = await readSchoolDb();
+  const verified = verifySessionToken(decodeURIComponent(match[1]));
+  const isRevoked =
+    verified?.jti &&
+    (db.revokedSessions ?? []).some(
+      (r) => r.jti === verified.jti && r.expiresAt > Date.now()
+    );
+  if (!verified || isRevoked) {
+    return NextResponse.json({
+      authenticated: false,
+      session: null,
+      error: "نشست ورود منقضی یا لغو شده است.",
+    });
+  }
   let resolvedSession: SessionPayload = verified;
 
   if (verified.isSupervisor && !verified.ghostMode) {
@@ -82,9 +92,6 @@ export async function POST(request: Request) {
     const now = Date.now();
     const ip = getClientIpFromRequest(request);
     const userAgent = getUserAgentFromRequest(request);
-    const isHttps =
-      request.headers.get("x-forwarded-proto") === "https" ||
-      request.url.startsWith("https://");
 
     const db = await readSchoolDb();
 
@@ -98,17 +105,18 @@ export async function POST(request: Request) {
         nationalId: "rahmaniadib",
         streamQuality: "ultra",
         isSupervisor: true,
+        jti: crypto.randomUUID(),
         issuedAt: now,
-        expiresAt: now + 1000 * 60 * 60 * 12,
+        expiresAt: now + SESSION_TTL_MS,
       };
       const token = signSessionToken(supervisorPayload);
       const response = NextResponse.json({ ok: true, session: supervisorPayload });
       response.cookies.set("schoolcrm_session", token, {
         httpOnly: true,
-        sameSite: "strict",
-        secure: isHttps,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
         path: "/",
-        maxAge: 60 * 60 * 12,
+        maxAge: SESSION_TTL_SECONDS,
       });
       return response;
     }
@@ -159,8 +167,9 @@ export async function POST(request: Request) {
         nationalId: staffMatch.nationalId,
         assignedClasses: staffMatch.assignedClasses,
         streamQuality: staffMatch.streamQuality || "standard",
+        jti: crypto.randomUUID(),
         issuedAt: now,
-        expiresAt: now + 1000 * 60 * 60 * 8,
+        expiresAt: now + SESSION_TTL_MS,
       };
     } else {
       const paddedUsername = username.padStart(10, "0");
@@ -208,8 +217,9 @@ export async function POST(request: Request) {
           nationalId: studentMatch.nationalId,
           classId: studentMatch.classId,
           classCode: studentMatch.classCode,
+          jti: crypto.randomUUID(),
           issuedAt: now,
-          expiresAt: now + 1000 * 60 * 60 * 8,
+          expiresAt: now + SESSION_TTL_MS,
         };
       }
     }
@@ -256,10 +266,10 @@ export async function POST(request: Request) {
     const response = NextResponse.json({ ok: true, session: payload });
     response.cookies.set("schoolcrm_session", token, {
       httpOnly: true,
-      sameSite: "strict",
-      secure: isHttps,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: 60 * 60 * 8,
+      maxAge: SESSION_TTL_SECONDS,
     });
     return response;
   } catch {
@@ -270,11 +280,20 @@ export async function POST(request: Request) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(request: Request) {
+  const cookieHeader = request.headers.get("cookie") || "";
+  const match = cookieHeader.match(/schoolcrm_session=([^;]+)/);
+  if (match?.[1]) {
+    const verified = verifySessionToken(decodeURIComponent(match[1]));
+    if (verified?.jti) {
+      await revokeSessionInDb(verified.jti, verified.expiresAt).catch(() => {});
+    }
+  }
   const response = NextResponse.json({ ok: true });
   response.cookies.set("schoolcrm_session", "", {
     httpOnly: true,
-    sameSite: "strict",
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: 0,
   });

@@ -20,6 +20,8 @@ import {
 } from "@/types/crm";
 import {
   DEFAULT_GRANULAR_PERMISSIONS,
+  markSessionRevokedInCache,
+  syncRevokedSessionsCache,
   type AuditEvent,
   type RolePermissionsConfig,
 } from "@/lib/security";
@@ -206,6 +208,7 @@ export interface SchoolDbData {
   tuitionPayments?: TuitionPayment[];
   studentDossiers?: Record<string, StudentDossier>;
   tickets?: SupportTicket[];
+  revokedSessions?: { jti: string; expiresAt: number }[];
 }
 
 const DEFAULT_SUBJECTS: SubjectDefinition[] = [
@@ -510,6 +513,7 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       throw new Error("Database JSON root must be a plain object.");
     }
     const typedParsed = parsed as Partial<SchoolDbData>;
+    syncRevokedSessionsCache(typedParsed.revokedSessions);
     if (typedParsed.schemaVersion !== 2) {
       void createRollingBackup(raw);
     }
@@ -557,8 +561,17 @@ let writeQueue: Promise<void> = Promise.resolve();
 export async function writeSchoolDb(data: SchoolDbData): Promise<void> {
   const next = writeQueue.then(async () => {
     await fs.mkdir(DATA_DIR, { recursive: true });
+    const now = Date.now();
+    const activeRevoked = (data.revokedSessions ?? []).filter(
+      (r) => r.jti && typeof r.expiresAt === "number" && r.expiresAt > now
+    );
+    syncRevokedSessionsCache(activeRevoked);
     const payload = JSON.stringify(
-      { ...data, schemaVersion: data.schemaVersion ?? 2 },
+      {
+        ...data,
+        ...(activeRevoked.length > 0 ? { revokedSessions: activeRevoked } : {}),
+        schemaVersion: data.schemaVersion ?? 2,
+      },
       null,
       2
     );
@@ -568,6 +581,22 @@ export async function writeSchoolDb(data: SchoolDbData): Promise<void> {
   });
   writeQueue = next.catch(() => {});
   return next;
+}
+
+export async function revokeSessionInDb(
+  jti: string,
+  expiresAt: number
+): Promise<void> {
+  if (!jti || expiresAt <= Date.now()) return;
+  markSessionRevokedInCache(jti, expiresAt);
+  const db = await readSchoolDb();
+  const now = Date.now();
+  const list = (db.revokedSessions ?? []).filter(
+    (r) => r.jti !== jti && r.expiresAt > now
+  );
+  list.push({ jti, expiresAt });
+  db.revokedSessions = list.slice(-500);
+  await writeSchoolDb(db);
 }
 
 export async function appendAuditLog(entry: {

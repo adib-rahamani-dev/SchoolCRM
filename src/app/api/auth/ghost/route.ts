@@ -6,7 +6,7 @@ import {
   resolveStaffList,
   resolveStudentsList,
 } from "@/lib/rosterServer";
-import { signSessionToken, type SessionPayload } from "@/lib/security";
+import { SESSION_TTL_SECONDS, signSessionToken, type SessionPayload } from "@/lib/security";
 
 const ghostSchema = z.object({
   enabled: z.boolean(),
@@ -154,21 +154,26 @@ export async function POST(request: Request) {
     }
 
     const token = signSessionToken(updatedPayload);
-    const isHttps =
-      request.headers.get("x-forwarded-proto") === "https" ||
-      request.url.startsWith("https://");
 
     const response = NextResponse.json({
       ok: true,
       session: updatedPayload,
     });
 
+    const remainingSeconds = Math.max(
+      60,
+      Math.min(
+        SESSION_TTL_SECONDS,
+        Math.floor((updatedPayload.expiresAt - Date.now()) / 1000)
+      )
+    );
+
     response.cookies.set("schoolcrm_session", token, {
       httpOnly: true,
-      sameSite: "strict",
-      secure: isHttps,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: 60 * 60 * 12,
+      maxAge: remainingSeconds,
     });
 
     return response;

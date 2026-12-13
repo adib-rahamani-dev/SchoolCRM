@@ -1,6 +1,9 @@
 import crypto from "crypto";
 import { z } from "zod";
 
+export const SESSION_TTL_SECONDS = 6 * 60 * 60; // 21600 seconds (6 hours)
+export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+
 export type UserRole = "admin" | "deputy" | "teacher" | "student";
 export type StreamQuality = "standard" | "high" | "ultra";
 export type AuditCategory =
@@ -29,6 +32,7 @@ export interface SessionPayload {
   realAdminName?: string;
   realAdminRole?: UserRole;
   realAdminNationalId?: string;
+  jti?: string;
   issuedAt: number;
   expiresAt: number;
 }
@@ -50,13 +54,116 @@ export interface AuditEvent {
   meta?: Record<string, unknown>;
 }
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET || "school-crm-dev-secret-change-in-production-2026";
+const globalForSecret = globalThis as typeof globalThis & {
+  __schoolCrmSessionSecret?: string;
+  __schoolCrmRevokedSessions?: Map<string, number>;
+};
+
+function getRevokedMap(): Map<string, number> {
+  if (!globalForSecret.__schoolCrmRevokedSessions) {
+    globalForSecret.__schoolCrmRevokedSessions = new Map<string, number>();
+  }
+  return globalForSecret.__schoolCrmRevokedSessions;
+}
+
+export function syncRevokedSessionsCache(
+  entries?: { jti: string; expiresAt: number }[] | null
+): void {
+  const map = getRevokedMap();
+  const now = Date.now();
+  for (const [k, exp] of map.entries()) {
+    if (exp <= now) map.delete(k);
+  }
+  if (!Array.isArray(entries)) return;
+  for (const item of entries) {
+    if (item?.jti && typeof item.expiresAt === "number" && item.expiresAt > now) {
+      map.set(item.jti, item.expiresAt);
+    }
+  }
+}
+
+export function markSessionRevokedInCache(jti: string, expiresAt: number): void {
+  if (!jti) return;
+  getRevokedMap().set(jti, expiresAt);
+}
+
+export function isJtiRevoked(jti?: string): boolean {
+  if (!jti) return false;
+  const map = getRevokedMap();
+  const exp = map.get(jti);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    map.delete(jti);
+    return false;
+  }
+  return true;
+}
+
+function getNodeModules(): {
+  fs: typeof import("fs");
+  path: typeof import("path");
+} | null {
+  if (typeof window !== "undefined") return null;
+  try {
+    const req = eval("require") as NodeRequire;
+    return {
+      fs: req("fs") as typeof import("fs"),
+      path: req("path") as typeof import("path"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getSessionSecret(): string {
+  const envSecret =
+    process.env.SESSION_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
+  if (envSecret) return envSecret;
+
+  if (globalForSecret.__schoolCrmSessionSecret) {
+    return globalForSecret.__schoolCrmSessionSecret;
+  }
+
+  const node = getNodeModules();
+  if (!node) {
+    return "";
+  }
+
+  try {
+    const dbPathEnv = process.env.SCHOOL_DB_PATH?.trim();
+    const dataDir = dbPathEnv
+      ? node.path.dirname(node.path.resolve(dbPathEnv))
+      : node.path.resolve(process.cwd(), ".data");
+    const keyFile = node.path.join(dataDir, "session-secret.key");
+
+    if (node.fs.existsSync(keyFile)) {
+      const existing = node.fs.readFileSync(keyFile, "utf8").trim();
+      if (existing.length >= 32) {
+        globalForSecret.__schoolCrmSessionSecret = existing;
+        return existing;
+      }
+    }
+    if (!node.fs.existsSync(dataDir)) {
+      node.fs.mkdirSync(dataDir, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    node.fs.writeFileSync(keyFile, generated, { encoding: "utf8", mode: 0o600 });
+    globalForSecret.__schoolCrmSessionSecret = generated;
+    return generated;
+  } catch {
+    const fallback = crypto.randomBytes(32).toString("hex");
+    globalForSecret.__schoolCrmSessionSecret = fallback;
+    return fallback;
+  }
+}
 
 export function signSessionToken(payload: SessionPayload): string {
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const withJti: SessionPayload = payload.jti
+    ? payload
+    : { ...payload, jti: crypto.randomUUID() };
+  const encoded = Buffer.from(JSON.stringify(withJti), "utf8").toString("base64url");
   const signature = crypto
-    .createHmac("sha256", SESSION_SECRET)
+    .createHmac("sha256", getSessionSecret())
     .update(encoded)
     .digest("base64url");
   return `${encoded}.${signature}`;
@@ -70,7 +177,7 @@ export function verifySessionToken(token: string): SessionPayload | null {
   if (!encoded || !providedSig) return null;
 
   const expectedSig = crypto
-    .createHmac("sha256", SESSION_SECRET)
+    .createHmac("sha256", getSessionSecret())
     .update(encoded)
     .digest("base64url");
 
@@ -83,7 +190,12 @@ export function verifySessionToken(token: string): SessionPayload | null {
     const parsed = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf8")
     ) as SessionPayload;
-    if (Date.now() > parsed.expiresAt) return null;
+    if (typeof parsed.expiresAt !== "number" || Date.now() > parsed.expiresAt) {
+      return null;
+    }
+    if (isJtiRevoked(parsed.jti)) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;

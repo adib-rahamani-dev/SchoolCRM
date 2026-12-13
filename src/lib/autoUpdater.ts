@@ -518,11 +518,16 @@ export interface ServerTelemetry {
   watchdogLogLines: string[];
 }
 
+function resolveRuntimeFile(parts: string[]): string {
+  const rootDir = process.env.SCHOOL_ROOT_DIR || process.cwd();
+  return path.resolve(/*turbopackIgnore: true*/ rootDir, parts.join(""));
+}
+
 function readTailLines(candidates: string[], maxLines = 30): string[] {
   for (const filePath of candidates) {
     try {
-      if (fs.existsSync(filePath)) {
-        const content = fs.readFileSync(filePath, "utf8");
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        const content = fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf8");
         const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
         return lines.slice(-maxLines);
       }
@@ -576,16 +581,27 @@ export function getServerTelemetry(): ServerTelemetry {
     // ignore
   }
 
-  const lockActive =
-    fs.existsSync(path.join(WORKSPACE_ROOT, ".autoupdate.lock")) ||
-    fs.existsSync("C:\\SchoolCRM\\.autoupdate.lock");
+  let lockActive = false;
+  try {
+    lockActive =
+      fs.existsSync(/*turbopackIgnore: true*/ resolveRuntimeFile([".autoupdate", ".lock"])) ||
+      fs.existsSync(/*turbopackIgnore: true*/ path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, ".autoupdate.lock"));
+  } catch {
+    lockActive = false;
+  }
 
   const autoupdateLogLines = readTailLines(
-    ["C:\\SchoolCRM\\autoupdate.log", path.join(WORKSPACE_ROOT, "autoupdate.log")],
+    [
+      resolveRuntimeFile(["autoupdate", ".log"]),
+      path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, "autoupdate.log"),
+    ],
     30
   );
   const watchdogLogLines = readTailLines(
-    ["C:\\SchoolCRM\\watchdog.log", path.join(WORKSPACE_ROOT, "watchdog.log")],
+    [
+      resolveRuntimeFile(["watchdog", ".log"]),
+      path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, "watchdog.log"),
+    ],
     30
   );
 
