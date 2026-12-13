@@ -22,12 +22,14 @@ import {
   Save,
   TrendingUp,
 } from "lucide-react";
-import type {
-  AssignmentItem,
-  DirectLetter,
-  OnlineExam,
-  ScheduleSlot,
-  Student,
+import {
+  DEFAULT_FEATURE_FLAGS,
+  type AssignmentItem,
+  type DirectLetter,
+  type FeatureFlags,
+  type OnlineExam,
+  type ScheduleSlot,
+  type Student,
 } from "@/types/crm";
 import type {
   AnnouncementRecord,
@@ -50,6 +52,7 @@ interface StudentPortalProps {
   exams: OnlineExam[];
   scheduleSlots: ScheduleSlot[];
   assignments?: AssignmentItem[];
+  featureFlags?: FeatureFlags;
   allowStudentNameEdit?: boolean;
   canAccessClassroom?: boolean;
   isGhostMode?: boolean;
@@ -68,6 +71,7 @@ export function StudentPortal({
   exams,
   scheduleSlots,
   assignments = [],
+  featureFlags = DEFAULT_FEATURE_FLAGS,
   allowStudentNameEdit = false,
   canAccessClassroom = true,
   isGhostMode = false,
@@ -122,6 +126,10 @@ export function StudentPortal({
   }, [student]);
 
   useEffect(() => {
+    const win = window as Window & { __schoolcrmClassroomOpen?: boolean };
+    if (document.hidden || win.__schoolcrmClassroomOpen) {
+      return;
+    }
     let active = true;
     Promise.all([
       fetch("/api/crm/store", { cache: "no-store" }).then((r) => r.json()),
@@ -302,10 +310,14 @@ export function StudentPortal({
             [
               { id: "home", label: "پیشخوان", icon: Home },
               { id: "online-class", label: "کلاس آنلاین", icon: Video },
-              { id: "exams", label: "آزمون آنلاین", icon: FileCheck2 },
+              ...(featureFlags.hybridExams
+                ? ([{ id: "exams", label: "آزمون آنلاین", icon: FileCheck2 }] as const)
+                : []),
               { id: "profile", label: "پروفایل و پیشرفت", icon: UserCheck },
               { id: "reports", label: "کارنامه و سوابق", icon: BarChart3 },
-              { id: "ai", label: "مشاور هوشمند", icon: BrainCircuit },
+              ...(featureFlags.aiCounselingAndStudy
+                ? ([{ id: "ai", label: "مشاور هوشمند", icon: BrainCircuit }] as const)
+                : []),
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -481,7 +493,7 @@ export function StudentPortal({
       )}
 
       {/* TAB 3: EXAMS */}
-      {view === "exams" && (
+      {view === "exams" && featureFlags.hybridExams && (
         <OnlineExamPanel
           exams={exams}
           studentId={student.id}
@@ -1026,15 +1038,19 @@ export function StudentPortal({
       )}
 
       {/* TAB 6: AI COUNSELING */}
-      {view === "ai" && (
+      {view === "ai" && featureFlags.aiCounselingAndStudy && (
         <AiCounselingPanel
           isStudentMode
           currentStudentId={student.id}
         />
       )}
 
-      <FloatingAiAssistant userName={student.name} userRole="student" />
-      <CommandPalette role="student" exams={exams} />
+      {featureFlags.aiAssistant && (
+        <FloatingAiAssistant userName={student.name} userRole="student" />
+      )}
+      {featureFlags.commandPalette && (
+        <CommandPalette role="student" exams={exams} />
+      )}
     </div>
   );
 }

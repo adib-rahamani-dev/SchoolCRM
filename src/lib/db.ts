@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import {
+  DEFAULT_FEATURE_FLAGS,
   DEFAULT_MAINTENANCE_MODE,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
@@ -8,6 +9,7 @@ import {
   type BroadcastMessage,
   type DirectLetter,
   type ExamTelemetryEvent,
+  type FeatureFlags,
   type MaintenanceModeConfig,
   type OnlineExam,
   type OnlineRoomMeta,
@@ -192,6 +194,7 @@ export interface SchoolDbData {
   assignments: AssignmentItem[] | null;
   auditLogs: AuditEvent[] | null;
   schoolSettings: SchoolSettings;
+  featureFlags?: FeatureFlags;
   rolePermissions?: RolePermissionsConfig;
   maintenanceMode?: MaintenanceModeConfig;
   onlineRoomMeta?: Record<string, OnlineRoomMeta>;
@@ -275,6 +278,7 @@ export function createDefaultDb(): SchoolDbData {
     assignments: null,
     auditLogs: null,
     schoolSettings: { ...DEFAULT_SCHOOL_SETTINGS },
+    featureFlags: { ...DEFAULT_FEATURE_FLAGS },
     rolePermissions: { ...DEFAULT_GRANULAR_PERMISSIONS },
     maintenanceMode: { ...DEFAULT_MAINTENANCE_MODE },
     onlineRoomMeta: {},
@@ -383,6 +387,10 @@ export function hydrateDb(parsed: Partial<SchoolDbData>): SchoolDbData {
     schoolSettings: {
       ...DEFAULT_SCHOOL_SETTINGS,
       ...(isPlainObject(parsed.schoolSettings) ? parsed.schoolSettings : {}),
+    },
+    featureFlags: {
+      ...DEFAULT_FEATURE_FLAGS,
+      ...(isPlainObject(parsed.featureFlags) ? parsed.featureFlags : {}),
     },
     rolePermissions: {
       ...DEFAULT_GRANULAR_PERMISSIONS,
@@ -502,7 +510,27 @@ async function loadLatestValidBackup(): Promise<{
   }
 }
 
+let cachedDb: SchoolDbData | null = null;
+let cachedMtimeMs = 0;
+let lastStatCheckMs = 0;
+
 export async function readSchoolDb(): Promise<SchoolDbData> {
+  const now = Date.now();
+  if (cachedDb && now - lastStatCheckMs < 1500) {
+    return cachedDb;
+  }
+  if (cachedDb) {
+    try {
+      const st = await fs.stat(DB_FILE);
+      lastStatCheckMs = Date.now();
+      if (st.mtimeMs === cachedMtimeMs) {
+        return cachedDb;
+      }
+    } catch {
+      // Fall through to full read & recovery
+    }
+  }
+
   let raw: string | undefined;
   try {
     raw = await fs.readFile(DB_FILE, "utf8");
@@ -536,7 +564,16 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
     if (typedParsed.schemaVersion !== 2) {
       void createRollingBackup(raw);
     }
-    return hydrateDb(typedParsed);
+    const hydrated = hydrateDb(typedParsed);
+    try {
+      const st = await fs.stat(DB_FILE);
+      cachedMtimeMs = st.mtimeMs;
+    } catch {
+      cachedMtimeMs = 0;
+    }
+    cachedDb = hydrated;
+    lastStatCheckMs = Date.now();
+    return hydrated;
   } catch (parseErr) {
     const corruptCopy = await quarantineCorruptDbFile(raw);
     const recovered = await loadLatestValidBackup();
@@ -597,6 +634,19 @@ export async function writeSchoolDb(data: SchoolDbData): Promise<void> {
     const tmpFile = `${DB_FILE}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
     await fs.writeFile(tmpFile, payload, "utf8");
     await fs.rename(tmpFile, DB_FILE);
+    const hydrated = hydrateDb({
+      ...data,
+      ...(activeRevoked.length > 0 ? { revokedSessions: activeRevoked } : {}),
+      schemaVersion: data.schemaVersion ?? 2,
+    });
+    try {
+      const st = await fs.stat(DB_FILE);
+      cachedMtimeMs = st.mtimeMs;
+    } catch {
+      cachedMtimeMs = Date.now();
+    }
+    cachedDb = hydrated;
+    lastStatCheckMs = Date.now();
   });
   writeQueue = next.catch(() => {});
   return next;

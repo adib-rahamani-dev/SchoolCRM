@@ -171,7 +171,9 @@ export function AttendancePanel({
       });
 
     const timer = setInterval(() => {
-      if (active) void loadLiveRecords(true);
+      const win = window as Window & { __schoolcrmClassroomOpen?: boolean };
+      if (!active || document.hidden || win.__schoolcrmClassroomOpen) return;
+      void loadLiveRecords(true);
     }, 6000);
     return () => {
       active = false;

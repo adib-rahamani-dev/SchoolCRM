@@ -18,6 +18,7 @@ import {
   Users,
 } from "lucide-react";
 import { AutoUpdaterCard } from "@/components/AutoUpdaterCard";
+import { FeatureFlagsCard } from "@/components/FeatureFlagsCard";
 import type { AiQueuedMessage, MuseHealthState, MuseScheduleState } from "@/types/platform";
 
 interface QueueRow extends AiQueuedMessage {
@@ -519,6 +520,7 @@ export default function AdminCommandCenterPage() {
           </div>
         </div>
 
+        <FeatureFlagsCard />
         <AutoUpdaterCard />
       </div>
     </div>

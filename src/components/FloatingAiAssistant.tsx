@@ -185,21 +185,34 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
     }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    void syncFromServer(false);
-  }, [open, syncFromServer]);
+  const [docHidden, setDocHidden] = useState(
+    () => typeof document !== "undefined" && document.hidden
+  );
 
   useEffect(() => {
-    if (!open) return;
-    // Pause rapid 3s polling during sleep hours (23:50-08:00 Tehran) to save server resources
+    const onVisibilityChange = () => {
+      setDocHidden(document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
+  useEffect(() => {
+    if (!open || docHidden) return;
+    void syncFromServer(false);
+  }, [open, docHidden, syncFromServer]);
+
+  useEffect(() => {
+    if (!open || docHidden) return;
+    // Pause polling during sleep hours (23:50-08:00 Tehran) to save server resources
     if (museSchedule && !museSchedule.isAwake) return;
-    const intervalMs = pendingMessages.length > 0 ? 3000 : 10000;
+    const intervalMs = pendingMessages.length > 0 ? 8000 : 20000;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       void syncFromServer(false);
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [open, pendingMessages.length, museSchedule?.isAwake, syncFromServer]);
+  }, [open, docHidden, pendingMessages.length, museSchedule?.isAwake, syncFromServer]);
 
   useEffect(() => {
     if (

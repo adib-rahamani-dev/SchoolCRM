@@ -279,6 +279,8 @@ export function MonitoringPanel({
     }
 
     const timer = setInterval(() => {
+      const win = window as Window & { __schoolcrmClassroomOpen?: boolean };
+      if (document.hidden || win.__schoolcrmClassroomOpen) return;
       tickCount += 1;
       // Refresh local system telemetry every tick; refresh external Hamyar every 3rd tick to keep UI instant
       poll(tickCount % 3 === 0);

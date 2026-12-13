@@ -275,3 +275,25 @@ export interface OnlineRoomMeta {
   createdById?: string;
   createdAt: string;
 }
+
+export interface FeatureFlags {
+  aiAssistant: boolean;
+  aiCounselingAndStudy: boolean;
+  hybridExams: boolean;
+  tuition: boolean;
+  dossier: boolean;
+  ticketing: boolean;
+  commandPalette: boolean;
+  liveMonitoringPolling: boolean;
+}
+
+export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
+  aiAssistant: false,
+  aiCounselingAndStudy: false,
+  hybridExams: true,
+  tuition: true,
+  dossier: true,
+  ticketing: true,
+  commandPalette: true,
+  liveMonitoringPolling: true,
+};

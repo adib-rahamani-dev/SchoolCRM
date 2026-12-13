@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { ROLE_PERMISSIONS, type AuditEvent, type UserRole } from "@/lib/security";
 import { AutoUpdaterCard } from "@/components/AutoUpdaterCard";
+import { FeatureFlagsCard } from "@/components/FeatureFlagsCard";
 import {
   DEFAULT_PERIOD_SCHEDULES,
   DEFAULT_SCHOOL_SETTINGS,
@@ -1301,6 +1302,7 @@ export function ExtrasAndSecurityPanel({
         </div>
       </div>
 
+      {isAdmin && <FeatureFlagsCard />}
       <AutoUpdaterCard />
     </div>
   );

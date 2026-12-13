@@ -47,11 +47,13 @@ import {
   STUDENTS,
 } from "@/data/mockData";
 import {
+  DEFAULT_FEATURE_FLAGS,
   DEFAULT_MAINTENANCE_MODE,
   DEFAULT_SCHOOL_SETTINGS,
   type AssignmentItem,
   type BroadcastMessage,
   type DirectLetter,
+  type FeatureFlags,
   type MaintenanceModeConfig,
   type OnlineExam,
   type ScheduleSlot,
@@ -229,6 +231,8 @@ export function SchoolCrmApp() {
   const [maintenanceMode, setMaintenanceMode] = useState<MaintenanceModeConfig>(
     DEFAULT_MAINTENANCE_MODE
   );
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(DEFAULT_FEATURE_FLAGS);
+  const [isClassroomOpen, setIsClassroomOpen] = useState(false);
   const [notificationsList, setNotificationsList] = useState<BroadcastMessage[]>([]);
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [showNotificationsMenu, setShowNotificationsMenu] = useState(false);
@@ -247,6 +251,38 @@ export function SchoolCrmApp() {
       }).format(new Date()),
     () => ""
   );
+
+  // Load feature flags and listen for instant admin updates & classroom state
+  useEffect(() => {
+    let active = true;
+    fetch("/api/crm/features")
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d?.ok && d.featureFlags) {
+          setFeatureFlags({ ...DEFAULT_FEATURE_FLAGS, ...d.featureFlags });
+        }
+      })
+      .catch(() => {});
+
+    const onFeaturesUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<FeatureFlags>).detail;
+      if (detail) {
+        setFeatureFlags({ ...DEFAULT_FEATURE_FLAGS, ...detail });
+      }
+    };
+    const onClassroomState = (e: Event) => {
+      const detail = (e as CustomEvent<{ active?: boolean }>).detail;
+      setIsClassroomOpen(Boolean(detail?.active));
+    };
+
+    window.addEventListener("schoolcrm:features-updated", onFeaturesUpdated);
+    window.addEventListener("schoolcrm:classroom-state", onClassroomState);
+    return () => {
+      active = false;
+      window.removeEventListener("schoolcrm:features-updated", onFeaturesUpdated);
+      window.removeEventListener("schoolcrm:classroom-state", onClassroomState);
+    };
+  }, []);
 
   // Sync dark class to <html>
   useEffect(() => {
@@ -424,6 +460,10 @@ export function SchoolCrmApp() {
     }
 
     const checkBroadcasts = () => {
+      const win = window as Window & { __schoolcrmClassroomOpen?: boolean };
+      if (document.hidden || isClassroomOpen || win.__schoolcrmClassroomOpen) {
+        return;
+      }
       fetch("/api/crm/broadcast", { cache: "no-store" })
         .then((r) => r.json())
         .then((d) => {
@@ -516,12 +556,14 @@ export function SchoolCrmApp() {
     };
 
     checkBroadcasts();
-    const timer = setInterval(checkBroadcasts, 4000);
+    const timer = featureFlags.liveMonitoringPolling
+      ? setInterval(checkBroadcasts, 4000)
+      : null;
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
     };
-  }, [currentUserId, playNotificationChime]);
+  }, [currentUserId, playNotificationChime, isClassroomOpen, featureFlags.liveMonitoringPolling]);
 
   const handleGlobalSync = useCallback(async () => {
     if (!currentUser || syncing) return;
@@ -935,8 +977,27 @@ export function SchoolCrmApp() {
   );
   const loggedInStudent =
     students.find((s) => s.id === currentUser.userId) || students[0];
-  const allowedNavItems = NAV_ITEMS.filter((item) =>
-    item.roles.includes(currentUser.role)
+  const isTabAllowedByFlags = (tabId: string): boolean => {
+    if (currentUser.role === "admin") return true;
+    switch (tabId) {
+      case "ai-counseling":
+      case "ai-study":
+        return featureFlags.aiCounselingAndStudy;
+      case "exams":
+      case "question-bank":
+        return featureFlags.hybridExams;
+      case "tuition":
+        return featureFlags.tuition;
+      case "dossier":
+        return featureFlags.dossier;
+      case "tickets":
+        return featureFlags.ticketing;
+      default:
+        return true;
+    }
+  };
+  const allowedNavItems = NAV_ITEMS.filter(
+    (item) => item.roles.includes(currentUser.role) && isTabAllowedByFlags(item.id)
   );
   const activeNav = allowedNavItems.find((n) => n.id === activeTab) || allowedNavItems[0];
   const canEditOwnProfile =
@@ -1386,6 +1447,7 @@ export function SchoolCrmApp() {
               exams={exams}
               scheduleSlots={scheduleSlots}
               assignments={assignments}
+              featureFlags={featureFlags}
               canAccessClassroom={canAccessClassroomPerm}
               isGhostMode={isGhostActive}
               allowStudentNameEdit={schoolSettings.allowStudentNameEdit}
@@ -1444,7 +1506,7 @@ export function SchoolCrmApp() {
                 />
               )}
 
-              {activeTab === "exams" && (
+              {activeTab === "exams" && isTabAllowedByFlags("exams") && (
                 <OnlineExamPanel
                   exams={exams}
                   classes={accessibleClasses}
@@ -1603,7 +1665,7 @@ export function SchoolCrmApp() {
                 </div>
               )}
 
-              {activeTab === "ai-counseling" && (
+              {activeTab === "ai-counseling" && isTabAllowedByFlags("ai-counseling") && (
                 <AiCounselingPanel
                   students={accessibleStudents}
                   classes={accessibleClasses}
@@ -1762,26 +1824,30 @@ export function SchoolCrmApp() {
                 />
               )}
 
-              {activeTab === "ai-study" && <AiStudyCompanionPanel />}
-              {activeTab === "question-bank" && <QuestionBankPanel />}
-              {activeTab === "tuition" && (currentUser.role === "admin" || currentUser.role === "deputy") && (
+              {activeTab === "ai-study" && isTabAllowedByFlags("ai-study") && <AiStudyCompanionPanel />}
+              {activeTab === "question-bank" && isTabAllowedByFlags("question-bank") && <QuestionBankPanel />}
+              {activeTab === "tuition" && isTabAllowedByFlags("tuition") && (currentUser.role === "admin" || currentUser.role === "deputy") && (
                 <TuitionPanel role={currentUser.role} userId={currentUser.userId} userName={currentUser.name} />
               )}
-              {activeTab === "dossier" && (
+              {activeTab === "dossier" && isTabAllowedByFlags("dossier") && (
                 <StudentDossierPanel role={currentUser.role} userId={currentUser.userId} />
               )}
-              {activeTab === "tickets" && <TicketingPanel role={currentUser.role} />}
+              {activeTab === "tickets" && isTabAllowedByFlags("tickets") && <TicketingPanel role={currentUser.role} />}
               {activeTab === "ai-agent-settings" && (currentUser.role === "admin" || currentUser.role === "deputy") && (
                 <AiAgentSettingsPanel />
               )}
-              <FloatingAiAssistant userName={currentUser.name} userRole={currentUser.role} />
-              <CommandPalette
-                role={currentUser.role}
-                students={students}
-                classes={accessibleClasses}
-                exams={exams}
-                onSelectTab={(tabId) => setActiveTab(tabId)}
-              />
+              {featureFlags.aiAssistant && (
+                <FloatingAiAssistant userName={currentUser.name} userRole={currentUser.role} />
+              )}
+              {featureFlags.commandPalette && (
+                <CommandPalette
+                  role={currentUser.role}
+                  students={students}
+                  classes={accessibleClasses}
+                  exams={exams}
+                  onSelectTab={(tabId) => setActiveTab(tabId)}
+                />
+              )}
             </>
           )}
         </main>
@@ -2502,22 +2568,26 @@ export function SchoolCrmApp() {
             <Users className="w-4 h-4" />
             <span>کلاس‌ها</span>
           </button>
-          <button
-            onClick={() => setActiveTab("exams")}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
-              activeTab === "exams" ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
-            }`}
-          >
-            <FileCheck2 className="w-4 h-4" />
-            <span>آزمون</span>
-          </button>
-          <button
-            onClick={() => window.dispatchEvent(new CustomEvent("schoolcrm:open-ai"))}
-            className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-indigo-600 cursor-pointer"
-          >
-            <Bot className="w-4 h-4" />
-            <span>دستیار AI</span>
-          </button>
+          {isTabAllowedByFlags("exams") && (
+            <button
+              onClick={() => setActiveTab("exams")}
+              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
+                activeTab === "exams" ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
+              }`}
+            >
+              <FileCheck2 className="w-4 h-4" />
+              <span>آزمون</span>
+            </button>
+          )}
+          {featureFlags.aiAssistant && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent("schoolcrm:open-ai"))}
+              className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-indigo-600 cursor-pointer"
+            >
+              <Bot className="w-4 h-4" />
+              <span>دستیار AI</span>
+            </button>
+          )}
           <button
             onClick={() => setMobileMenuOpen(true)}
             className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-[#6B7280] cursor-pointer"

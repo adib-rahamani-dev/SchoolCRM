@@ -229,6 +229,25 @@ export function OnlineClassPanel({
   }, [isStudentMode, syncRooms]);
 
   useEffect(() => {
+    const isClassroomOpen = Boolean(embedUrl || livekitSession);
+    const win = window as Window & { __schoolcrmClassroomOpen?: boolean };
+    win.__schoolcrmClassroomOpen = isClassroomOpen;
+    window.dispatchEvent(
+      new CustomEvent("schoolcrm:classroom-state", {
+        detail: { active: isClassroomOpen },
+      })
+    );
+    return () => {
+      win.__schoolcrmClassroomOpen = false;
+      window.dispatchEvent(
+        new CustomEvent("schoolcrm:classroom-state", {
+          detail: { active: false },
+        })
+      );
+    };
+  }, [embedUrl, livekitSession]);
+
+  useEffect(() => {
     let active = true;
     const run = async (silent: boolean) => {
       if (!active) return;
