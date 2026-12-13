@@ -92,6 +92,9 @@ export interface HamyarAttendanceItem {
   activeSeconds: number;
   disconnectCount: number;
   sessions: HamyarAttendanceSession[];
+  manualStatus?: string;
+  manualNote?: string;
+  verifiedAt?: string | null;
 }
 
 export interface HamyarAttendanceResponse {

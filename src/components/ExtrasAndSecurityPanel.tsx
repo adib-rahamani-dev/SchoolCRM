@@ -23,6 +23,7 @@ import {
   Clock,
 } from "lucide-react";
 import { ROLE_PERMISSIONS, type AuditEvent, type UserRole } from "@/lib/security";
+import { AutoUpdaterCard } from "@/components/AutoUpdaterCard";
 import {
   DEFAULT_PERIOD_SCHEDULES,
   DEFAULT_SCHOOL_SETTINGS,
@@ -1299,6 +1300,8 @@ export function ExtrasAndSecurityPanel({
           )}
         </div>
       </div>
+
+      <AutoUpdaterCard />
     </div>
   );
 }

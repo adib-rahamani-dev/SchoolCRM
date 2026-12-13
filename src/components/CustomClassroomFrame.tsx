@@ -115,18 +115,24 @@ export function CustomClassroomFrame({
       }
     };
 
-    // Listen to fullscreen requests posted from inside the Hamyar classroom iframe
+    // Listen to fullscreen, exit, and attendance-updated requests posted from inside the Hamyar classroom iframe
     const onMessage = (event: MessageEvent) => {
-      if (
-        event.data &&
-        typeof event.data === "object" &&
-        event.data.type === "hamyar:fullscreen"
-      ) {
+      if (event.origin !== "https://class.redt.pro") return;
+      if (!event.data || typeof event.data !== "object") return;
+      if (event.data.type === "hamyar:fullscreen") {
         const wantActive = Boolean(event.data.active);
         setTheaterFullscreen(wantActive);
         if (!wantActive && document.fullscreenElement) {
           void document.exitFullscreen().catch(() => {});
         }
+      } else if (event.data.type === "hamyar:exit") {
+        setTheaterFullscreen(false);
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+        window.dispatchEvent(new CustomEvent("schoolcrm:classroom-exit", { detail: event.data }));
+      } else if (event.data.type === "hamyar:attendance-updated") {
+        window.dispatchEvent(new CustomEvent("schoolcrm:attendance-updated", { detail: event.data }));
       }
     };
 

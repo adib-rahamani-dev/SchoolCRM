@@ -23,6 +23,20 @@ import {
   type AuditEvent,
   type RolePermissionsConfig,
 } from "@/lib/security";
+import {
+  DEFAULT_AI_AGENT_CONFIG,
+  type AiAgentConfig,
+  type AiChatMessage,
+  type AiCounselingPlan,
+  type AiStudySession,
+  type ExamAutosaveState,
+  type QuestionBankItem,
+  type ReportCardShare,
+  type StudentDossier,
+  type SupportTicket,
+  type TuitionPayment,
+  type TuitionPlan,
+} from "@/types/platform";
 
 export type { SchoolSettings };
 
@@ -178,6 +192,18 @@ export interface SchoolDbData {
   onlineRoomMeta?: Record<string, OnlineRoomMeta>;
   deletedHamyarRoomIds?: string[];
   supervisorProfile?: { name: string };
+  schemaVersion?: number;
+  aiAgentConfig?: AiAgentConfig;
+  aiChatHistories?: Record<string, AiChatMessage[]>;
+  aiCounselingPlans?: AiCounselingPlan[];
+  aiStudySessions?: AiStudySession[];
+  questionBank?: QuestionBankItem[];
+  examAutosaves?: Record<string, ExamAutosaveState>;
+  reportCardShares?: ReportCardShare[];
+  tuitionPlans?: TuitionPlan[];
+  tuitionPayments?: TuitionPayment[];
+  studentDossiers?: Record<string, StudentDossier>;
+  tickets?: SupportTicket[];
 }
 
 const DEFAULT_SUBJECTS: SubjectDefinition[] = [
@@ -197,6 +223,9 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
   try {
     const raw = await fs.readFile(DB_FILE, "utf8");
     const parsed = JSON.parse(raw) as Partial<SchoolDbData>;
+    if (parsed.schemaVersion !== 2) {
+      void createRollingBackup(raw);
+    }
     return {
       customExams: Array.isArray(parsed.customExams) ? parsed.customExams : [],
       examOverrides:
@@ -313,6 +342,40 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
         parsed.supervisorProfile && typeof parsed.supervisorProfile === "object"
           ? parsed.supervisorProfile
           : undefined,
+      schemaVersion: 2,
+      aiAgentConfig: {
+        ...DEFAULT_AI_AGENT_CONFIG,
+        ...(parsed.aiAgentConfig && typeof parsed.aiAgentConfig === "object"
+          ? parsed.aiAgentConfig
+          : {}),
+      },
+      aiChatHistories:
+        parsed.aiChatHistories && typeof parsed.aiChatHistories === "object"
+          ? parsed.aiChatHistories
+          : {},
+      aiCounselingPlans: Array.isArray(parsed.aiCounselingPlans)
+        ? parsed.aiCounselingPlans
+        : [],
+      aiStudySessions: Array.isArray(parsed.aiStudySessions)
+        ? parsed.aiStudySessions
+        : [],
+      questionBank: Array.isArray(parsed.questionBank) ? parsed.questionBank : [],
+      examAutosaves:
+        parsed.examAutosaves && typeof parsed.examAutosaves === "object"
+          ? parsed.examAutosaves
+          : {},
+      reportCardShares: Array.isArray(parsed.reportCardShares)
+        ? parsed.reportCardShares
+        : [],
+      tuitionPlans: Array.isArray(parsed.tuitionPlans) ? parsed.tuitionPlans : [],
+      tuitionPayments: Array.isArray(parsed.tuitionPayments)
+        ? parsed.tuitionPayments
+        : [],
+      studentDossiers:
+        parsed.studentDossiers && typeof parsed.studentDossiers === "object"
+          ? parsed.studentDossiers
+          : {},
+      tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
     };
   } catch {
     return {
@@ -355,11 +418,86 @@ export async function readSchoolDb(): Promise<SchoolDbData> {
       onlineRoomMeta: {},
       deletedHamyarRoomIds: [],
       supervisorProfile: undefined,
+      schemaVersion: 2,
+      aiAgentConfig: { ...DEFAULT_AI_AGENT_CONFIG },
+      aiChatHistories: {},
+      aiCounselingPlans: [],
+      aiStudySessions: [],
+      questionBank: [],
+      examAutosaves: {},
+      reportCardShares: [],
+      tuitionPlans: [],
+      tuitionPayments: [],
+      studentDossiers: {},
+      tickets: [],
     };
   }
 }
 
+export async function createRollingBackup(rawContent: string): Promise<void> {
+  try {
+    const backupDir = path.join(DATA_DIR, "backups");
+    await fs.mkdir(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = path.join(backupDir, `school-db.backup.${stamp}.json`);
+    await fs.writeFile(backupPath, rawContent, "utf8");
+    const files = (await fs.readdir(backupDir))
+      .filter((f) => f.startsWith("school-db.backup.") && f.endsWith(".json"))
+      .sort();
+    if (files.length > 5) {
+      const toDelete = files.slice(0, files.length - 5);
+      await Promise.all(
+        toDelete.map((f) => fs.unlink(path.join(backupDir, f)).catch(() => {}))
+      );
+    }
+  } catch {
+    // Non-fatal if backup dir cannot be written
+  }
+}
+
+let writeQueue: Promise<void> = Promise.resolve();
+
 export async function writeSchoolDb(data: SchoolDbData): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(DB_FILE, JSON.stringify(data, null, 2), "utf8");
+  const next = writeQueue.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const payload = JSON.stringify({ ...data, schemaVersion: 2 }, null, 2);
+    const tmpFile = `${DB_FILE}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+    await fs.writeFile(tmpFile, payload, "utf8");
+    await fs.rename(tmpFile, DB_FILE);
+  });
+  writeQueue = next.catch(() => {});
+  return next;
+}
+
+export async function appendAuditLog(entry: {
+  actorId: string;
+  actor: string;
+  role: AuditEvent["role"];
+  category: AuditEvent["category"];
+  action: string;
+  targetUserId?: string;
+  ip: string;
+  userAgent?: string;
+  severity?: AuditEvent["severity"];
+  details: string;
+}): Promise<void> {
+  const db = await readSchoolDb();
+  const tehranTime = new Date().toLocaleString("fa-IR", { timeZone: "Asia/Tehran" });
+  const event: AuditEvent = {
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: tehranTime,
+    isoTimestamp: new Date().toISOString(),
+    actor: entry.actor,
+    actorId: entry.actorId,
+    targetUserId: entry.targetUserId,
+    role: entry.role,
+    category: entry.category,
+    action: entry.action,
+    ip: entry.ip,
+    userAgent: entry.userAgent,
+    severity: entry.severity ?? "info",
+    details: entry.details,
+  };
+  db.auditLogs = [event, ...(db.auditLogs ?? [])].slice(0, 1000);
+  await writeSchoolDb(db);
 }

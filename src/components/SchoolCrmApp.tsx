@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
 import {
   Home,
   Video,
@@ -29,6 +30,12 @@ import {
   Send,
   Mail,
   BrainCircuit,
+  BookOpen,
+  Database,
+  CreditCard,
+  FolderOpen,
+  LifeBuoy,
+  Bot,
 } from "lucide-react";
 import {
   ASSIGNMENTS,
@@ -79,6 +86,14 @@ import { RolesAndPermissionsPanel } from "@/components/RolesAndPermissionsPanel"
 import { AiCounselingPanel } from "@/components/AiCounselingPanel";
 import { CommunicationsPanel } from "@/components/CommunicationsPanel";
 
+const AiStudyCompanionPanel = dynamic(() => import("@/components/AiStudyCompanionPanel"), { ssr: false });
+const AiAgentSettingsPanel = dynamic(() => import("@/components/AiAgentSettingsPanel"), { ssr: false });
+const QuestionBankPanel = dynamic(() => import("@/components/QuestionBankPanel"), { ssr: false });
+const TuitionPanel = dynamic(() => import("@/components/TuitionPanel"), { ssr: false });
+const StudentDossierPanel = dynamic(() => import("@/components/StudentDossierPanel"), { ssr: false });
+const TicketingPanel = dynamic(() => import("@/components/TicketingPanel"), { ssr: false });
+const FloatingAiAssistant = dynamic(() => import("@/components/FloatingAiAssistant"), { ssr: false });
+
 interface NavItem {
   id: string;
   label: string;
@@ -95,6 +110,12 @@ const NAV_ITEMS: NavItem[] = [
   { id: "communications", label: "پیام همگانی و نامه‌ها", icon: Mail, roles: ["admin", "deputy", "teacher"] },
   { id: "monitoring", label: "مانیتورینگ زنده", icon: Activity, roles: ["admin", "deputy"] },
   { id: "reports", label: "کارنامه و تنظیمات", icon: Award, roles: ["admin", "deputy", "teacher"] },
+  { id: "ai-study", label: "درس با هوش مصنوعی", icon: BookOpen, roles: ["admin", "deputy", "teacher"] },
+  { id: "question-bank", label: "بانک سوال", icon: Database, roles: ["admin", "deputy", "teacher"] },
+  { id: "tuition", label: "شهریه و مالی", icon: CreditCard, roles: ["admin", "deputy"] },
+  { id: "dossier", label: "پرونده تحصیلی", icon: FolderOpen, roles: ["admin", "deputy", "teacher"] },
+  { id: "tickets", label: "تیکت پشتیبانی", icon: LifeBuoy, roles: ["admin", "deputy", "teacher"] },
+  { id: "ai-agent-settings", label: "تنظیمات ایجنت AI", icon: Bot, roles: ["admin", "deputy"] },
   { id: "rbac", label: "مدیریت نقش‌ها و دسترسی‌ها", icon: Shield, roles: ["admin"] },
 ];
 
@@ -1723,6 +1744,20 @@ export function SchoolCrmApp() {
                   }}
                 />
               )}
+
+              {activeTab === "ai-study" && <AiStudyCompanionPanel />}
+              {activeTab === "question-bank" && <QuestionBankPanel />}
+              {activeTab === "tuition" && (currentUser.role === "admin" || currentUser.role === "deputy") && (
+                <TuitionPanel role={currentUser.role} userId={currentUser.userId} userName={currentUser.name} />
+              )}
+              {activeTab === "dossier" && (
+                <StudentDossierPanel role={currentUser.role} userId={currentUser.userId} />
+              )}
+              {activeTab === "tickets" && <TicketingPanel role={currentUser.role} />}
+              {activeTab === "ai-agent-settings" && (currentUser.role === "admin" || currentUser.role === "deputy") && (
+                <AiAgentSettingsPanel />
+              )}
+              <FloatingAiAssistant userName={currentUser.name} userRole={ROLE_LABELS[currentUser.role]} />
             </>
           )}
         </main>
