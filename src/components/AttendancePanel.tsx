@@ -18,7 +18,15 @@ import {
   Users,
   Sparkles,
   Calendar,
+  FileText,
+  Layers,
 } from "lucide-react";
+import {
+  buildStandaloneAttendanceHtml,
+  formatPresenceDurationFa,
+  type AttendanceReportRow,
+  type ReportAttendanceStatus,
+} from "@/lib/attendanceReportHtml";
 import type {
   AttendanceStatus,
   PeriodScheduleConfig,
@@ -181,19 +189,32 @@ export function AttendancePanel({
     };
   }, [loadLiveRecords, selectedDate]);
 
+  const isAllClasses = selectedClassCode === "ALL";
+
   const selectedClassObj = useMemo(
-    () => classes.find((c) => c.code === selectedClassCode) || null,
-    [classes, selectedClassCode]
+    () =>
+      !isAllClasses && selectedClassCode
+        ? classes.find((c) => c.code === selectedClassCode) || null
+        : null,
+    [classes, selectedClassCode, isAllClasses]
+  );
+
+  const classCodeSet = useMemo(
+    () => new Set(classes.map((c) => c.code.toLowerCase())),
+    [classes]
   );
 
   const classStudents = useMemo(() => {
     if (!selectedClassCode) return [];
+    if (isAllClasses) {
+      return students.filter((s) => classCodeSet.has(s.classCode.toLowerCase()));
+    }
     return students.filter((s) => s.classCode === selectedClassCode);
-  }, [students, selectedClassCode]);
+  }, [students, selectedClassCode, isAllClasses, classCodeSet]);
 
   // Hydrate manual sheet whenever selected class, date, or period changes
   useEffect(() => {
-    if (!selectedClassCode) return;
+    if (!selectedClassCode || selectedClassCode === "ALL") return;
     const timer = setTimeout(() => {
       const matchSheet = savedSheets.find(
         (sh) =>
@@ -221,11 +242,15 @@ export function AttendancePanel({
 
   const classLiveRecords = useMemo(() => {
     if (!selectedClassCode) return [];
-    const lower = selectedClassCode.toLowerCase();
     return liveRecords.filter((r) => {
-      const matchesClass =
-        r.classCode?.toLowerCase() === lower ||
-        r.roomTitle.toLowerCase().includes(lower);
+      const matchesClass = isAllClasses
+        ? classes.some(
+            (cls) =>
+              r.classCode?.toLowerCase() === cls.code.toLowerCase() ||
+              r.roomTitle.toLowerCase().includes(cls.code.toLowerCase())
+          )
+        : r.classCode?.toLowerCase() === selectedClassCode.toLowerCase() ||
+          r.roomTitle.toLowerCase().includes(selectedClassCode.toLowerCase());
       if (!matchesClass) return false;
       const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
       if (selectedDate && recDate !== selectedDate) return false;
@@ -234,7 +259,7 @@ export function AttendancePanel({
       }
       return true;
     });
-  }, [liveRecords, selectedClassCode, selectedDate, selectedPeriod]);
+  }, [liveRecords, selectedClassCode, isAllClasses, classes, selectedDate, selectedPeriod]);
 
   const filteredLiveRecords = useMemo(() => {
     return classLiveRecords.filter((r) => {
@@ -264,8 +289,11 @@ export function AttendancePanel({
 
   const classSavedSheets = useMemo(() => {
     if (!selectedClassCode) return [];
+    if (isAllClasses) {
+      return savedSheets.filter((sh) => classCodeSet.has(sh.classCode.toLowerCase()));
+    }
     return savedSheets.filter((sh) => sh.classCode === selectedClassCode);
-  }, [savedSheets, selectedClassCode]);
+  }, [savedSheets, selectedClassCode, isAllClasses, classCodeSet]);
 
   const handleSyncManualFromOnline = () => {
     if (!selectedClassCode) return;
@@ -395,23 +423,31 @@ export function AttendancePanel({
     return `${m} دقیقه و ${s} ثانیه`;
   };
 
+  const getLiveStatusLabelFa = (rec: LiveAttendanceRecord): string => {
+    if (rec.status === "in_class") return "حاضر";
+    if (rec.status === "offline") return "قطع اتصال";
+    if (rec.durationSeconds < minDurationMinutes * 60) return "حضور ناقص";
+    return "حاضر کامل";
+  };
+
   const handleExportCsv = () => {
     const header =
-      "نام,کلاس,زنگ,ورود,خروج,دقیقه تاخیر,مدت حضور (ثانیه),تایید حضور,وضعیت\n";
+      "نام,کلاس,زنگ,ورود,خروج,دقیقه تاخیر,مدت حضور,تایید حضور,وضعیت\n";
     const rows = filteredLiveRecords
       .map((r) => {
         const conf =
           r.verifications?.filter((v) => v.status === "confirmed").length ?? 0;
         const tot = r.verifications?.length ?? 0;
-        return `"${r.participantName}","${r.roomTitle}","${
+        const clsLabel = r.classCode || r.roomTitle;
+        return `"${r.participantName}","${clsLabel}","${
           r.period ?? "—"
         }","${formatTimeFa(r.enteredAt)}","${formatTimeFa(r.exitedAt)}",${
           r.lateMinutes ?? 0
-        },${r.durationSeconds},"${conf}/${tot}","${r.status}"`;
+        },"${formatPresenceDurationFa(r.durationSeconds)}","${conf}/${tot}","${getLiveStatusLabelFa(r)}"`;
       })
       .join("\n");
     const absentRows = absentStudents
-      .map((s) => `"${s.name}","${s.classCode}","—","—","—",0,0,"0/0","غایب"`)
+      .map((s) => `"${s.name}","${s.classCode}","—","—","—",0,"—","0/0","غایب"`)
       .join("\n");
 
     const blob = new Blob(
@@ -421,9 +457,112 @@ export function AttendancePanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `attendance-${selectedClassCode || "all"}-${selectedDate}.csv`;
+    a.download = `attendance-${selectedClassCode === "ALL" ? "all-classes" : selectedClassCode || "all"}-${selectedDate}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportHtml = (forceAll = false) => {
+    const exportAll = forceAll || !selectedClassCode || selectedClassCode === "ALL";
+    const targetClasses = exportAll
+      ? classes
+      : classes.filter((c) => c.code === selectedClassCode);
+    const targetStudents = exportAll
+      ? students.filter((s) =>
+          classes.some((c) => c.code.toLowerCase() === s.classCode.toLowerCase())
+        )
+      : students.filter((s) => s.classCode === selectedClassCode);
+
+    const persianDateStr = getTehranPersianDate(selectedDate);
+    const rows: AttendanceReportRow[] = targetStudents.map((st, idx) => {
+      const clsObj = targetClasses.find(
+        (c) => c.code.toLowerCase() === st.classCode.toLowerCase()
+      );
+      const matchingLive = liveRecords.filter((r) => {
+        const recDate = r.tehranDate || getTehranDateKey(r.enteredAt);
+        if (recDate !== selectedDate) return false;
+        if (!exportAll && selectedPeriod !== "all" && r.period !== Number(selectedPeriod)) {
+          return false;
+        }
+        return (
+          r.participantId === st.id ||
+          r.participantName.trim() === st.name.trim()
+        );
+      });
+
+      const totalDurationSec = matchingLive.reduce(
+        (maxSec, r) => (r.durationSeconds > maxSec ? r.durationSeconds : maxSec),
+        0
+      );
+      const hasLateLive = matchingLive.some(
+        (r) =>
+          (r.lateMinutes ?? 0) > 0 ||
+          (r.status === "completed" && r.durationSeconds < minDurationMinutes * 60)
+      );
+
+      // Check manual attendance sheet override for this student on selectedDate
+      const matchingSheets = savedSheets.filter(
+        (sh) =>
+          sh.classCode.toLowerCase() === st.classCode.toLowerCase() &&
+          sh.sessionDate === selectedDate &&
+          (selectedPeriod !== "all" ? sh.period === Number(selectedPeriod) : true)
+      );
+      let manualEntry:
+        | { status: AttendanceStatus; lateMinutes?: number }
+        | undefined;
+      for (const sh of matchingSheets) {
+        const found = sh.records.find((r) => r.studentId === st.id);
+        if (found) {
+          manualEntry = found;
+          break;
+        }
+      }
+
+      let finalStatus: ReportAttendanceStatus = "absent";
+      if (manualEntry) {
+        if (manualEntry.status === "present") finalStatus = "present";
+        else if (manualEntry.status === "late") finalStatus = "late";
+        else if (manualEntry.status === "absent_excused") finalStatus = "excused";
+        else finalStatus = "absent";
+      } else if (matchingLive.length > 0) {
+        finalStatus = hasLateLive ? "late" : "present";
+      }
+
+      return {
+        rowNumber: idx + 1,
+        studentName: st.name,
+        nationalId: st.nationalId || st.studentCode,
+        classCode: st.classCode,
+        className: clsObj?.title || st.className || `کلاس ${st.classCode}`,
+        persianDate: persianDateStr,
+        status: finalStatus,
+        durationSeconds: totalDurationSec,
+        durationLabel: formatPresenceDurationFa(totalDurationSec),
+      };
+    });
+
+    const scopeLabel = exportAll
+      ? `همه کلاس‌ها (${targetClasses.length} کلاس)`
+      : `کلاس ${selectedClassCode}`;
+    const html = buildStandaloneAttendanceHtml({
+      title: `گزارش حضور و غیاب — ${scopeLabel}`,
+      persianDate: persianDateStr,
+      fileDateKey: selectedDate,
+      scopeLabel,
+      rows,
+    });
+
+    const blob = new Blob([html], { type: "text/html;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `attendance-report-${exportAll ? "all-classes" : selectedClassCode}-${selectedDate}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onAuditLog(
+      "خروجی گزارش HTML حضور و غیاب",
+      `${scopeLabel} • تاریخ ${persianDateStr} (${rows.length} دانش‌آموز)`
+    );
   };
 
   const setAllPresent = () => {
@@ -495,7 +634,7 @@ export function AttendancePanel({
   // ================= VIEW 1: CLASS CARDS =================
   if (!selectedClassCode) {
     return (
-      <div className="space-y-5">
+      <div dir="rtl" className="space-y-5">
         {/* Tehran Period Timing Bar */}
         <div className="card-clean p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -547,15 +686,42 @@ export function AttendancePanel({
             </p>
           </div>
 
-          <button
-            onClick={() => void loadLiveRecords(false)}
-            className="px-4 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loadingLogs ? "animate-spin" : ""}`}
-            />
-            بروزرسانی آمار کلاس‌ها
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {classes.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClassCode("ALL");
+                    setViewMode("online-logs");
+                    setAlertNotice(null);
+                    setSaveMessage(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0F766E] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  مشاهده همه کلاس‌ها با هم
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportHtml(true)}
+                  className="px-4 py-2 rounded-xl border border-[#0F766E]/30 bg-[#0F766E]/10 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  خروجی گزارش HTML
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => void loadLiveRecords(false)}
+              className="px-4 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingLogs ? "animate-spin" : ""}`}
+              />
+              بروزرسانی آمار کلاس‌ها
+            </button>
+          </div>
         </div>
 
         {classes.length === 0 ? (
@@ -668,7 +834,7 @@ export function AttendancePanel({
   );
 
   return (
-    <div className="space-y-5">
+    <div dir="rtl" className="space-y-5">
       {/* Selected Class Top Header */}
       <div className="card-clean p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-3 flex-wrap">
@@ -677,15 +843,41 @@ export function AttendancePanel({
             className="px-3.5 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowRight className="w-4 h-4" />
-            همه کلاس‌ها
+            بازگشت به لیست کلاس‌ها
           </button>
+          <select
+            value={selectedClassCode}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSelectedClassCode(next);
+              if (next === "ALL") setViewMode("online-logs");
+              setAlertNotice(null);
+              setSaveMessage(null);
+            }}
+            className="px-3 py-2 rounded-xl border border-[#E8EAEF] bg-[#F8F9FB] text-xs font-bold cursor-pointer"
+            title="انتخاب کلاس"
+          >
+            <option value="ALL">همه کلاس‌ها ({classes.length} کلاس)</option>
+            {classes.map((cls) => (
+              <option key={cls.id} value={cls.code}>
+                کلاس {cls.code} (پایه {cls.grade})
+              </option>
+            ))}
+          </select>
           <div>
             <h2 className="text-base font-extrabold">
-              حضور و غیاب کلاس {selectedClassCode}
+              {isAllClasses
+                ? "حضور و غیاب همه کلاس‌ها (نمای یکجا)"
+                : `حضور و غیاب کلاس ${selectedClassCode}`}
             </h2>
             <p className="text-xs text-[#6B7280]">
-              پایه {selectedClassObj?.grade} • {classStudents.length} دانش‌آموز •{" "}
-              {getTehranPersianDate(selectedDate)}
+              {isAllClasses
+                ? `${classes.length} کلاس • ${classStudents.length} دانش‌آموز • ${getTehranPersianDate(
+                    selectedDate
+                  )}`
+                : `پایه ${selectedClassObj?.grade} • ${classStudents.length} دانش‌آموز • ${getTehranPersianDate(
+                    selectedDate
+                  )}`}
             </p>
           </div>
         </div>
@@ -802,7 +994,15 @@ export function AttendancePanel({
                 className="px-3 py-1.5 rounded-xl bg-[#0F766E] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                خروجی CSV
+                خروجی اکسل (CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportHtml(false)}
+                className="px-3 py-1.5 rounded-xl border border-[#0F766E]/30 bg-[#0F766E]/10 text-[#0F766E] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                خروجی گزارش HTML
               </button>
             </div>
           </div>
@@ -846,6 +1046,64 @@ export function AttendancePanel({
             </div>
           </div>
 
+          {isAllClasses && classes.length > 0 && (
+            <div className="card-clean p-4 space-y-2.5 text-xs">
+              <div className="font-bold text-[#111827] flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[#0F766E]" />
+                <span>جمع‌بندی آماری به تفکیک هر کلاس</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {classes.map((cls) => {
+                  const clsStCount = students.filter(
+                    (s) => s.classCode === cls.code
+                  ).length;
+                  const clsRecs = classLiveRecords.filter(
+                    (r) =>
+                      r.classCode?.toLowerCase() === cls.code.toLowerCase() ||
+                      r.roomTitle.toLowerCase().includes(cls.code.toLowerCase())
+                  );
+                  const clsOnline = clsRecs.filter(
+                    (r) => r.status === "in_class"
+                  ).length;
+                  const clsPresentIds = new Set(
+                    clsRecs.map((r) => r.participantId)
+                  );
+                  const clsAbsent = students.filter(
+                    (s) => s.classCode === cls.code && !clsPresentIds.has(s.id)
+                  ).length;
+                  return (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() => setSelectedClassCode(cls.code)}
+                      className="p-3 rounded-xl bg-[#F8F9FB] border border-[#E8EAEF] hover:border-[#0F766E] text-right flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div>
+                        <div className="font-bold">کلاس {cls.code}</div>
+                        <div className="text-[11px] text-[#6B7280] tabular-nums">
+                          کل: {clsStCount} نفر
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold tabular-nums">
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-700">
+                          حاضر: {clsPresentIds.size}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg bg-rose-500/10 text-rose-700">
+                          غایب: {clsAbsent}
+                        </span>
+                        {clsOnline > 0 && (
+                          <span className="px-2 py-0.5 rounded-lg bg-teal-500/10 text-teal-700">
+                            آنلاین: {clsOnline}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {alertNotice && (
             <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 text-xs font-semibold">
               {alertNotice}
@@ -863,6 +1121,9 @@ export function AttendancePanel({
                   <thead className="bg-[#F8F9FB] border-b border-[#E8EAEF] text-[#6B7280]">
                     <tr>
                       <th className="py-3.5 px-4 font-semibold">نام</th>
+                      {isAllClasses && (
+                        <th className="py-3.5 px-4 font-semibold">کلاس</th>
+                      )}
                       <th className="py-3.5 px-4 font-semibold">ساعت ورود و تاخیر</th>
                       <th className="py-3.5 px-4 font-semibold">ساعت خروج</th>
                       <th className="py-3.5 px-4 font-semibold">مدت حضور</th>
@@ -889,6 +1150,13 @@ export function AttendancePanel({
                             )}
                           </div>
                         </td>
+                        {isAllClasses && (
+                          <td className="py-3.5 px-4">
+                            <span className="px-2 py-1 rounded-lg bg-[#F4F5F7] text-[#111827] font-bold text-[11px]">
+                              {rec.classCode || rec.roomTitle}
+                            </span>
+                          </td>
+                        )}
                         <td className="py-3.5 px-4 font-mono tabular-nums">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span>{formatTimeFa(rec.enteredAt)}</span>
@@ -1066,7 +1334,9 @@ export function AttendancePanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-rose-600 inline-flex items-center gap-1.5">
                   <UserX className="w-4 h-4" />
-                  غائبین کلاس {selectedClassCode} ({absentStudents.length} نفر)
+                  {isAllClasses
+                    ? `غائبین همه کلاس‌ها (${absentStudents.length} نفر)`
+                    : `غائبین کلاس ${selectedClassCode} (${absentStudents.length} نفر)`}
                 </h3>
                 <button
                   onClick={handleBulkAlertAbsent}
@@ -1085,6 +1355,7 @@ export function AttendancePanel({
                     <div>
                       <span className="font-bold">{st.name}</span>
                       <span className="block text-[11px] text-[#6B7280] font-mono">
+                        {isAllClasses ? `کلاس ${st.classCode} • ` : ""}
                         {st.nationalId}
                       </span>
                     </div>
@@ -1131,7 +1402,30 @@ export function AttendancePanel({
         </>
       )}
 
-      {viewMode === "manual" && (
+      {viewMode === "manual" && isAllClasses && (
+        <div className="card-clean p-6 text-center space-y-3 text-xs">
+          <p className="font-bold text-sm text-[#111827]">
+            ثبت دفتر حضور و غیاب دستی برای هر کلاس به صورت مجزا انجام می‌شود
+          </p>
+          <p className="text-[#6B7280]">
+            در حالت «همه کلاس‌ها»، گزارش آنلاین و خروجی‌های HTML و اکسل برای تمام کلاس‌ها فعال است. برای ثبت دفتر دستی، یکی از کلاس‌های زیر را انتخاب کنید:
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {classes.map((cls) => (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => setSelectedClassCode(cls.code)}
+                className="px-3.5 py-2 rounded-xl bg-[#0F766E]/10 text-[#0F766E] font-bold hover:bg-[#0F766E] hover:text-white transition-colors cursor-pointer"
+              >
+                کلاس {cls.code}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {viewMode === "manual" && !isAllClasses && (
         <>
           <div className="card-clean p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 flex-wrap">
