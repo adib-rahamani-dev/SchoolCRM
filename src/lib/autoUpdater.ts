@@ -1,7 +1,8 @@
-import { exec } from "node:child_process";
+import { exec, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { DATA_DIR as DB_DATA_DIR, DB_FILE } from "@/lib/db";
 
 const execAsync = promisify(exec);
 
@@ -501,5 +502,121 @@ export function ensureAutoUpdateScheduler(): void {
 
   if (typeof globalForUpdater.__schoolCrmAutoUpdaterTimer.unref === "function") {
     globalForUpdater.__schoolCrmAutoUpdaterTimer.unref();
+  }
+}
+
+export interface ServerTelemetry {
+  nodeRssMb: number;
+  nodeHeapMb: number;
+  ramLimitMb: number;
+  uptimeSec: number;
+  dbSizeKb: number;
+  lastBackupAt: string | null;
+  lockActive: boolean;
+  rollbackDetected: boolean;
+  autoupdateLogLines: string[];
+  watchdogLogLines: string[];
+}
+
+function readTailLines(candidates: string[], maxLines = 30): string[] {
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const content = fs.readFileSync(filePath, "utf8");
+        const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        return lines.slice(-maxLines);
+      }
+    } catch {
+      // ignore unreadable log
+    }
+  }
+  return [];
+}
+
+export async function checkGitHubUpdatesThrottled(force = false): Promise<UpdaterState> {
+  const state = readUpdaterState();
+  const lastMs = state.lastCheckedAt ? new Date(state.lastCheckedAt).getTime() : 0;
+  if (!force && Date.now() - lastMs < 120_000 && state.localCommit) {
+    return state;
+  }
+  return checkGitHubUpdates();
+}
+
+export function getServerTelemetry(): ServerTelemetry {
+  const mem = process.memoryUsage();
+  const nodeRssMb = Math.round(mem.rss / 1024 / 1024);
+  const nodeHeapMb = Math.round(mem.heapUsed / 1024 / 1024);
+
+  let dbSizeKb = 0;
+  try {
+    if (fs.existsSync(DB_FILE)) {
+      dbSizeKb = Math.round(fs.statSync(DB_FILE).size / 1024);
+    }
+  } catch {
+    // ignore
+  }
+
+  let lastBackupAt: string | null = null;
+  try {
+    const backupDir = path.join(DB_DATA_DIR, "backups");
+    if (fs.existsSync(backupDir)) {
+      const files = fs
+        .readdirSync(backupDir)
+        .filter((f) => f.startsWith("school-db.backup.") && f.endsWith(".json"))
+        .map((f) => ({
+          name: f,
+          mtimeMs: fs.statSync(path.join(backupDir, f)).mtimeMs,
+        }))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      if (files[0]) {
+        lastBackupAt = new Date(files[0].mtimeMs).toISOString();
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const lockActive =
+    fs.existsSync(path.join(WORKSPACE_ROOT, ".autoupdate.lock")) ||
+    fs.existsSync("C:\\SchoolCRM\\.autoupdate.lock");
+
+  const autoupdateLogLines = readTailLines(
+    ["C:\\SchoolCRM\\autoupdate.log", path.join(WORKSPACE_ROOT, "autoupdate.log")],
+    30
+  );
+  const watchdogLogLines = readTailLines(
+    ["C:\\SchoolCRM\\watchdog.log", path.join(WORKSPACE_ROOT, "watchdog.log")],
+    30
+  );
+
+  const rollbackDetected = autoupdateLogLines.some(
+    (l) => /rollback|رول‌بک|reverted/i.test(l)
+  );
+
+  return {
+    nodeRssMb,
+    nodeHeapMb,
+    ramLimitMb: 512,
+    uptimeSec: Math.round(process.uptime()),
+    dbSizeKb,
+    lastBackupAt,
+    lockActive,
+    rollbackDetected,
+    autoupdateLogLines,
+    watchdogLogLines,
+  };
+}
+
+export function triggerDetachedScheduledUpdate(): { started: boolean; method: string } {
+  try {
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-WindowStyle", "Hidden", "-Command", "Start-ScheduledTask -TaskName 'SchoolCRM_AutoUpdate'"],
+      { detached: true, stdio: "ignore" }
+    );
+    child.unref();
+    return { started: true, method: "SchoolCRM_AutoUpdate" };
+  } catch {
+    return { started: false, method: "fallback" };
   }
 }

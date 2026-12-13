@@ -47,6 +47,7 @@ export interface AuditEvent {
   userAgent?: string;
   severity: "info" | "warning" | "critical";
   details: string;
+  meta?: Record<string, unknown>;
 }
 
 const SESSION_SECRET =

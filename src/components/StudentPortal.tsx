@@ -40,6 +40,8 @@ import type { LiveAttendanceRecord } from "@/app/api/attendance/live/route";
 import { OnlineClassPanel, type HamyarRoom } from "@/components/OnlineClassPanel";
 import { OnlineExamPanel } from "@/components/OnlineExamPanel";
 import { AiCounselingPanel } from "@/components/AiCounselingPanel";
+import FloatingAiAssistant from "@/components/FloatingAiAssistant";
+import CommandPalette from "@/components/CommandPalette";
 import { formatTehranDateTime, getTehranTimeString } from "@/lib/tehranTime";
 
 interface StudentPortalProps {
@@ -1030,6 +1032,9 @@ export function StudentPortal({
           currentStudentId={student.id}
         />
       )}
+
+      <FloatingAiAssistant userName={student.name} userRole="student" />
+      <CommandPalette role="student" exams={exams} />
     </div>
   );
 }

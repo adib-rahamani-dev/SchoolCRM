@@ -28,6 +28,7 @@ import {
   type AiAgentConfig,
   type AiChatMessage,
   type AiCounselingPlan,
+  type AiPendingAction,
   type AiStudySession,
   type ExamAutosaveState,
   type QuestionBankItem,
@@ -195,6 +196,7 @@ export interface SchoolDbData {
   schemaVersion?: number;
   aiAgentConfig?: AiAgentConfig;
   aiChatHistories?: Record<string, AiChatMessage[]>;
+  aiPendingActions?: Record<string, AiPendingAction>;
   aiCounselingPlans?: AiCounselingPlan[];
   aiStudySessions?: AiStudySession[];
   questionBank?: QuestionBankItem[];
@@ -579,6 +581,7 @@ export async function appendAuditLog(entry: {
   userAgent?: string;
   severity?: AuditEvent["severity"];
   details: string;
+  meta?: Record<string, unknown>;
 }): Promise<void> {
   const db = await readSchoolDb();
   const tehranTime = new Date().toLocaleString("fa-IR", { timeZone: "Asia/Tehran" });
@@ -596,6 +599,7 @@ export async function appendAuditLog(entry: {
     userAgent: entry.userAgent,
     severity: entry.severity ?? "info",
     details: entry.details,
+    ...(entry.meta ? { meta: entry.meta } : {}),
   };
   db.auditLogs = [event, ...(db.auditLogs ?? [])].slice(0, 1000);
   await writeSchoolDb(db);

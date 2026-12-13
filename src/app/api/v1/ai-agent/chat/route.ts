@@ -1,30 +1,136 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { authenticateAiAgentRequest } from "@/lib/aiAgentAuth";
-import { isPrivateOrLoopbackUrl } from "@/lib/rbac";
+import { authenticateAiAgentRequest, resolveAiToolRole } from "@/lib/aiAgentAuth";
+import {
+  executeAiTool,
+  getOpenAiToolsForRole,
+  getRoleSystemPrompt,
+  type AiToolContext,
+} from "@/lib/aiToolRegistry";
+import { getClientMeta, isPrivateOrLoopbackUrl } from "@/lib/rbac";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
-import type { AiChatMessage } from "@/types/platform";
+import type {
+  AiChatMessage,
+  AiExecutedAction,
+  AiPendingAction,
+  AiToolRole,
+} from "@/types/platform";
 
 const chatSchema = z.object({
   message: z.string().min(1).max(4000),
-  userId: z.string().optional(),
-  studentId: z.string().optional(),
   contextSummary: z.string().optional(),
 });
 
-function buildSmartFallbackReply(message: string, role?: string): string {
+interface OpenAiToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+interface OpenAiMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: OpenAiToolCall[];
+  tool_call_id?: string;
+}
+
+async function runInternalIntentFallback(
+  message: string,
+  ctx: AiToolContext
+): Promise<{ reply: string; executedActions: AiExecutedAction[] }> {
   const lower = message.toLowerCase();
-  if (lower.includes("برنامه") || lower.includes("مطالعه") || lower.includes("مشاوره")) {
-    return "برای تنظیم برنامه مطالعاتی دقیق، پیشنهاد می‌کنم ابتدا دروس با ضریب بالاتر و نمرات پایین‌تر را در بازه‌های ۴۵ دقیقه‌ای (پومودورو) در ابتدای روز قرار دهید. می‌توانید از بخش «مشاوره هوشمند» برنامه هفتگی خودکار دریافت کنید.";
+  const executedActions: AiExecutedAction[] = [];
+
+  const tryTool = async (name: string, args: Record<string, unknown> = {}) => {
+    const out = await executeAiTool(name, args, ctx);
+    if (out.status === "executed") {
+      executedActions.push(out.executedAction);
+      return out.result;
+    }
+    return null;
+  };
+
+  try {
+    if (ctx.actorRole === "student") {
+      if (lower.includes("برنامه") || lower.includes("هفتگی") || lower.includes("کلاس")) {
+        const res = await tryTool("get_my_schedule");
+        if (res) return { reply: `📅 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("حضور") || lower.includes("غیاب")) {
+        const res = await tryTool("get_my_attendance");
+        if (res) return { reply: `✅ ${res.summary}`, executedActions };
+      }
+      if (lower.includes("نمره") || lower.includes("کارنامه") || lower.includes("معدل")) {
+        const res = await tryTool("get_my_report_card");
+        if (res) return { reply: `📊 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("شهریه") || lower.includes("مالی") || lower.includes("قسط")) {
+        const res = await tryTool("get_my_tuition_status");
+        if (res) return { reply: `💳 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("آزمون") || lower.includes("امتحان")) {
+        const res = await tryTool("get_my_exams");
+        if (res) return { reply: `📝 ${res.summary}`, executedActions };
+      }
+      return {
+        reply:
+          "سلام! من مربی مطالعه شما هستم. می‌توانید وضعیت برنامه هفتگی، حضور و غیاب، کارنامه، شهریه یا آزمون‌های خود را بپرسید یا بخواهید برنامه مطالعاتی و فلش‌کارت بسازم.",
+        executedActions,
+      };
+    }
+
+    if (ctx.actorRole === "teacher") {
+      if (lower.includes("کلاس")) {
+        const res = await tryTool("get_my_classes");
+        if (res) return { reply: `🏫 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("آزمون") || lower.includes("تحلیل") || lower.includes("نمرات")) {
+        const res = await tryTool("get_class_exam_analytics");
+        if (res) return { reply: `📊 ${res.summary}`, executedActions };
+      }
+      return {
+        reply:
+          "همکار گرامی، دستیار آموزشی آماده است. می‌توانید لیست کلاس‌ها، تحلیل آزمون‌ها، گزارش حضور و غیاب کلاس یا افزودن سوال به بانک سوال را درخواست کنید.",
+        executedActions,
+      };
+    }
+
+    if (ctx.actorRole === "admin") {
+      if (lower.includes("زنده") || lower.includes("آنلاین") || lower.includes("همیار")) {
+        const res = await tryTool("get_live_classrooms");
+        if (res) return { reply: `📡 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("شهریه") || lower.includes("فیش")) {
+        const res = await tryTool("get_tuition_alerts");
+        if (res) return { reply: `💳 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("ریسک") || lower.includes("ضعیف") || lower.includes("پیگیری")) {
+        const res = await tryTool("get_at_risk_students");
+        if (res) return { reply: `⚠️ ${res.summary}`, executedActions };
+      }
+      if (lower.includes("آپدیت") || lower.includes("سرور") || lower.includes("گیت")) {
+        const res = await tryTool("get_system_update_status");
+        if (res) return { reply: `🔄 ${res.summary}`, executedActions };
+      }
+      if (lower.includes("خلاصه") || lower.includes("آمار") || lower.includes("وضعیت")) {
+        const res = await tryTool("get_school_overview");
+        if (res) return { reply: `🏫 ${res.summary}`, executedActions };
+      }
+      return {
+        reply:
+          "مدیر گرامی، کوپایلت اجرایی آماده است. برای دریافت آمار کل مدرسه، کلاس‌های زنده، دانش‌آموزان نیازمند پیگیری، فیش‌های شهریه یا وضعیت سرور پیام خود را بفرستید.",
+        executedActions,
+      };
+    }
+  } catch {
+    // Graceful fallback below
   }
-  if (lower.includes("آزمون") || lower.includes("امتحان") || lower.includes("سوال")) {
-    return "در بخش «آزمون آنلاین پیشرفته» می‌توانید آزمون‌های تستی و تشریحی را با مرور زمان‌بندی‌شده تمرین کنید و پس از پایان، تحلیل سوال‌به‌سوال و تراز خود را ببینید.";
-  }
-  if (lower.includes("شهریه") || lower.includes("پرداخت") || lower.includes("تیکت")) {
-    return "وضعیت اقساط و ثبت فیش واریزی در بخش «مدیریت شهریه» قابل انجام است. همچنین برای پیگیری فوری می‌توانید از بخش «تیکت پشتیبانی» پیام ارسال کنید.";
-  }
-  const prefix = role === "teacher" ? "همکار گرامی، " : role === "admin" ? "مدیر گرامی، " : "";
-  return `${prefix}پیام شما دریافت شد. در حال حاضر ایجنت خارجی متصل نیست، اما دستیار داخلی مدرسه آماده پاسخگویی به سوالات درسی، برنامه‌ریزی مطالعه و راهنمایی بخش‌های سامانه است.`;
+
+  return {
+    reply:
+      "پیام شما دریافت شد. برای پاسخ‌های هوشمند تحلیلی می‌توانید در تنظیمات ایجنت، کلید مدل میوز (Meta Model API) یا سرویس OpenAI-compatible را متصل کنید.",
+    executedActions,
+  };
 }
 
 export async function GET(req: NextRequest) {
@@ -32,14 +138,14 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status || 401 });
   }
-  const userId =
-    auth.mode === "session"
-      ? auth.session!.userId
-      : req.nextUrl.searchParams.get("userId") || "external-agent";
-
+  const actorId = auth.actorId || auth.session?.userId || "external-agent";
   const db = await readSchoolDb();
-  const messages = db.aiChatHistories?.[userId] ?? [];
-  return NextResponse.json({ userId, messages });
+  const messages = db.aiChatHistories?.[actorId] ?? [];
+  return NextResponse.json({
+    userId: actorId,
+    role: auth.actorRole ?? resolveAiToolRole(auth.session?.role),
+    messages,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -63,14 +169,26 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Zero-trust role & actor resolution: ALWAYS from verified session or Bearer key
+  const actorId = auth.actorId || auth.session!.userId;
+  const actorName = auth.actorName || auth.session?.name || "کاربر";
+  const actorRole: AiToolRole =
+    auth.actorRole ?? resolveAiToolRole(auth.session?.role);
+  const { ip, userAgent } = getClientMeta(req);
+
+  const ctx: AiToolContext = {
+    actorId,
+    actorName,
+    actorRole,
+    ip,
+    userAgent,
+    via: "ai_agent",
+  };
+
   const db = await readSchoolDb();
   const cfg = db.aiAgentConfig;
-  const targetUserId =
-    auth.mode === "session"
-      ? auth.session!.userId
-      : parsed.data.userId || "external-agent";
+  const existing = db.aiChatHistories?.[actorId] ?? [];
 
-  const existing = db.aiChatHistories?.[targetUserId] ?? [];
   const userMsg: AiChatMessage = {
     id: `msg-${Date.now()}-u`,
     role: "user",
@@ -80,6 +198,8 @@ export async function POST(req: NextRequest) {
 
   let replyText = "";
   let source: "internal" | "external_agent" = "internal";
+  const executedActions: AiExecutedAction[] = [];
+  let pendingAction: AiPendingAction | null = null;
 
   if (cfg?.agentBaseUrl?.trim() && !isPrivateOrLoopbackUrl(cfg.agentBaseUrl.trim())) {
     try {
@@ -88,9 +208,16 @@ export async function POST(req: NextRequest) {
         ? baseUrl
         : `${baseUrl}/chat/completions`;
 
-      const messagesPayload = [
-        { role: "system", content: cfg.systemPrompt || "You are a helpful school AI assistant." },
-        ...existing.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+      const tools = getOpenAiToolsForRole(actorRole);
+      const messagesPayload: OpenAiMessage[] = [
+        {
+          role: "system",
+          content: getRoleSystemPrompt(actorRole, actorName, cfg.systemPrompt),
+        },
+        ...existing.slice(-8).map((m) => ({
+          role: m.role as "user" | "assistant" | "system",
+          content: m.content,
+        })),
         {
           role: "user",
           content: parsed.data.contextSummary
@@ -99,32 +226,104 @@ export async function POST(req: NextRequest) {
         },
       ];
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(cfg.agentApiKey ? { Authorization: `Bearer ${cfg.agentApiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: cfg.agentModel || "gpt-4o-mini",
-          messages: messagesPayload,
-          temperature: 0.5,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
+      for (let step = 0; step < 4; step++) {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(cfg.agentApiKey ? { Authorization: `Bearer ${cfg.agentApiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model: cfg.agentModel || "gpt-4o-mini",
+            messages: messagesPayload,
+            ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+            temperature: 0.4,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        });
 
-      if (res.ok) {
+        if (!res.ok) break;
+
         const data = (await res.json()) as {
-          choices?: { message?: { content?: string } }[];
+          choices?: {
+            message?: {
+              content?: string | null;
+              tool_calls?: OpenAiToolCall[];
+            };
+          }[];
           reply?: string;
           message?: string;
         };
-        replyText =
-          data.choices?.[0]?.message?.content ||
-          data.reply ||
-          data.message ||
-          "";
-        if (replyText) source = "external_agent";
+
+        const msg = data.choices?.[0]?.message;
+        const toolCalls = msg?.tool_calls ?? [];
+
+        if (toolCalls.length === 0) {
+          replyText = msg?.content || data.reply || data.message || "";
+          if (replyText) source = "external_agent";
+          break;
+        }
+
+        messagesPayload.push({
+          role: "assistant",
+          content: msg?.content ?? null,
+          tool_calls: toolCalls,
+        });
+
+        let stoppedForConfirmation = false;
+        for (const tc of toolCalls) {
+          let toolArgs: unknown = {};
+          try {
+            toolArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch {
+            toolArgs = {};
+          }
+
+          try {
+            const outcome = await executeAiTool(tc.function.name, toolArgs, ctx);
+            if (outcome.status === "pending_confirmation") {
+              pendingAction = outcome.pendingAction;
+              stoppedForConfirmation = true;
+              messagesPayload.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  status: "pending_confirmation",
+                  message: outcome.pendingAction.impactWarning,
+                }),
+              });
+            } else {
+              executedActions.push(outcome.executedAction);
+              messagesPayload.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  ok: true,
+                  title: outcome.result.title,
+                  summary: outcome.result.summary,
+                  data: outcome.result.data,
+                }),
+              });
+            }
+          } catch (err) {
+            messagesPayload.push({
+              role: "tool",
+              tool_call_id: tc.id,
+              content: JSON.stringify({
+                ok: false,
+                error: err instanceof Error ? err.message : "Tool execution failed",
+              }),
+            });
+          }
+        }
+
+        if (stoppedForConfirmation) {
+          replyText =
+            msg?.content ||
+            `برای اجرای عملیات حساس «${pendingAction?.title}»، لطفاً کارت زیر را تأیید کنید.`;
+          source = "external_agent";
+          break;
+        }
       }
     } catch {
       // Fall back gracefully if external agent is unreachable
@@ -132,7 +331,11 @@ export async function POST(req: NextRequest) {
   }
 
   if (!replyText) {
-    replyText = buildSmartFallbackReply(parsed.data.message, auth.session?.role);
+    const fallback = await runInternalIntentFallback(parsed.data.message, ctx);
+    replyText = fallback.reply;
+    if (fallback.executedActions.length > 0) {
+      executedActions.push(...fallback.executedActions);
+    }
   }
 
   const assistantMsg: AiChatMessage = {
@@ -141,19 +344,27 @@ export async function POST(req: NextRequest) {
     content: replyText,
     createdAt: new Date().toISOString(),
     source,
+    ...(executedActions.length > 0 ? { executedActions } : {}),
+    ...(pendingAction ? { pendingAction } : {}),
   };
 
-  const nextHistory = [...existing, userMsg, assistantMsg].slice(-50);
-  db.aiChatHistories = {
-    ...(db.aiChatHistories ?? {}),
-    [targetUserId]: nextHistory,
+  // Re-read DB in case tools modified it during the loop
+  const latestDb = await readSchoolDb();
+  const latestHistory = latestDb.aiChatHistories?.[actorId] ?? existing;
+  const nextHistory = [...latestHistory, userMsg, assistantMsg].slice(-50);
+  latestDb.aiChatHistories = {
+    ...(latestDb.aiChatHistories ?? {}),
+    [actorId]: nextHistory,
   };
-  await writeSchoolDb(db);
+  await writeSchoolDb(latestDb);
 
   return NextResponse.json({
     ok: true,
     source,
+    role: actorRole,
     reply: assistantMsg,
+    executedActions,
+    pendingAction,
     messages: nextHistory,
   });
 }
@@ -163,13 +374,10 @@ export async function DELETE(req: NextRequest) {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status || 401 });
   }
-  const userId =
-    auth.mode === "session"
-      ? auth.session!.userId
-      : req.nextUrl.searchParams.get("userId") || "external-agent";
+  const actorId = auth.actorId || auth.session?.userId || "external-agent";
   const db = await readSchoolDb();
-  if (db.aiChatHistories?.[userId]) {
-    delete db.aiChatHistories[userId];
+  if (db.aiChatHistories?.[actorId]) {
+    delete db.aiChatHistories[actorId];
     await writeSchoolDb(db);
   }
   return NextResponse.json({ ok: true });

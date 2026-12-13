@@ -16,7 +16,9 @@ export function requireSession(
 ):
   | { ok: true; session: SessionPayload; ip: string; userAgent: string }
   | { ok: false; response: NextResponse } {
-  const cookie = req.cookies.get("school_crm_session")?.value;
+  const cookie =
+    req.cookies.get("schoolcrm_session")?.value ||
+    req.cookies.get("school_crm_session")?.value;
   const session = cookie ? verifySessionToken(cookie) : null;
   if (!session) {
     return {

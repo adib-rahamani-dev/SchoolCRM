@@ -1,9 +1,44 @@
 import type { UserRole } from "@/lib/security";
 
+export type AiToolRole = "admin" | "teacher" | "student" | "parent";
+export type AiToolRiskLevel = "read" | "write_safe" | "write_sensitive";
+
+export interface AiExecutedAction {
+  tool: string;
+  title: string;
+  summary: string;
+  linkUrl?: string;
+  tabId?: string;
+  refreshTargets?: string[];
+}
+
+export interface AiPendingAction {
+  actionId: string;
+  tool: string;
+  title: string;
+  summary: string;
+  impactWarning: string;
+  args: Record<string, unknown>;
+  actorId: string;
+  actorRole: AiToolRole;
+  expiresAt: number;
+  status?: "pending" | "confirmed" | "cancelled" | "expired";
+}
+
+export interface AiScopedKey {
+  id: string;
+  label: string;
+  key: string;
+  role: AiToolRole;
+  actorId?: string;
+  createdAt: string;
+}
+
 // ── 1. External AI Agent & Assistant ──
 export interface AiAgentConfig {
   enabled: boolean;
-  apiKey: string; // Bearer key for incoming /api/v1/ai-agent/* calls
+  apiKey: string; // Bearer key for incoming /api/v1/ai-agent/* & /api/mcp calls (admin master)
+  scopedKeys?: AiScopedKey[]; // Optional role-scoped Bearer keys for MCP / external connectors
   agentBaseUrl: string; // Outgoing OpenAI-compatible or custom webhook URL
   agentApiKey: string; // Outgoing Bearer key
   agentModel: string;
@@ -15,6 +50,7 @@ export interface AiAgentConfig {
 export const DEFAULT_AI_AGENT_CONFIG: AiAgentConfig = {
   enabled: true,
   apiKey: "",
+  scopedKeys: [],
   agentBaseUrl: "",
   agentApiKey: "",
   agentModel: "gpt-4o-mini",
@@ -29,6 +65,8 @@ export interface AiChatMessage {
   content: string;
   createdAt: string;
   source?: "internal" | "external_agent";
+  executedActions?: AiExecutedAction[];
+  pendingAction?: AiPendingAction | null;
 }
 
 // ── 2. AI Academic Counseling ──

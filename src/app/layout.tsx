@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Vazirmatn } from "next/font/google";
 import "./globals.css";
+import { ToastContainer } from "@/components/ToastProvider";
 
 const vazirmatn = Vazirmatn({
   variable: "--font-vazirmatn",
@@ -35,6 +36,7 @@ export default function RootLayout({
     >
       <body className="min-h-full bg-[#F6F5F1] text-[#141B24] font-sans selection:bg-[#0F6E5C]/15 selection:text-[#0F6E5C]">
         {children}
+        <ToastContainer />
       </body>
     </html>
   );

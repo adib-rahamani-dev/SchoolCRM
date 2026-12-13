@@ -1,20 +1,95 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  checkGitHubUpdates,
+  checkGitHubUpdatesThrottled,
   ensureAutoUpdateScheduler,
+  getServerTelemetry,
   performUpdate,
   readUpdaterState,
   runDiagnosticsAndRepair,
+  triggerDetachedScheduledUpdate,
   updateUpdaterConfig,
   type UpdaterConfig,
 } from "@/lib/autoUpdater";
+import { hamyarFetch } from "@/lib/hamyar";
+import { requireSession } from "@/lib/rbac";
+
+const HAMYAR_ROOT_BASE = (
+  process.env.HAMYAR_API_BASE || "https://class.redt.pro/api/v1"
+).replace(/\/api\/v1\/?$/, "");
+
+export interface HamyarHealthSnapshot {
+  online: boolean;
+  uptimeSec: number | null;
+  memoryMb: number | null;
+  postgresLatencyMs: number | null;
+  livekitStatus: string;
+  activeRoomsCount: number;
+  error?: string;
+}
+
+async function fetchHamyarHealthSnapshot(): Promise<HamyarHealthSnapshot> {
+  const [healthRes, liveRes] = await Promise.all([
+    fetch(`${HAMYAR_ROOT_BASE}/api/health`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    })
+      .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+      .catch(() => ({ ok: false, data: {} })),
+    hamyarFetch<{ rooms?: unknown[]; items?: unknown[]; activeRooms?: number }>(
+      "/monitoring/live"
+    ),
+  ]);
+
+  const h = (healthRes.data ?? {}) as Record<string, unknown>;
+  const roomsList = liveRes.data?.rooms ?? liveRes.data?.items ?? [];
+  const activeRoomsCount =
+    typeof liveRes.data?.activeRooms === "number"
+      ? liveRes.data.activeRooms
+      : Array.isArray(roomsList)
+      ? roomsList.length
+      : 0;
+
+  return {
+    online: Boolean(healthRes.ok || liveRes.ok),
+    uptimeSec: typeof h.uptime === "number" ? Math.round(h.uptime) : null,
+    memoryMb:
+      typeof h.memoryMb === "number"
+        ? h.memoryMb
+        : typeof (h.memory as Record<string, unknown> | undefined)?.rssMb === "number"
+        ? Number((h.memory as Record<string, unknown>).rssMb)
+        : null,
+    postgresLatencyMs:
+      typeof h.dbLatencyMs === "number"
+        ? h.dbLatencyMs
+        : typeof (h.postgres as Record<string, unknown> | undefined)?.latencyMs === "number"
+        ? Number((h.postgres as Record<string, unknown>).latencyMs)
+        : null,
+    livekitStatus:
+      typeof h.livekit === "string"
+        ? h.livekit
+        : (h.livekit as Record<string, unknown> | undefined)?.ok
+        ? "connected"
+        : liveRes.ok
+        ? "connected"
+        : "unknown",
+    activeRoomsCount,
+    error: !healthRes.ok && !liveRes.ok ? liveRes.error || "عدم دسترسی به همیار" : undefined,
+  };
+}
 
 export async function GET(request: NextRequest) {
+  const auth = requireSession(request, ["admin"]);
+  if (!auth.ok) return auth.response;
+
   try {
     ensureAutoUpdateScheduler();
     const fresh = request.nextUrl.searchParams.get("fresh") === "1";
-    const state = fresh ? await checkGitHubUpdates() : readUpdaterState();
-    return NextResponse.json({ ok: true, state });
+    const [state, hamyarHealth] = await Promise.all([
+      fresh ? checkGitHubUpdatesThrottled(false) : Promise.resolve(readUpdaterState()),
+      fetchHamyarHealthSnapshot(),
+    ]);
+    const telemetry = getServerTelemetry();
+    return NextResponse.json({ ok: true, state, telemetry, hamyarHealth });
   } catch (err) {
     return NextResponse.json(
       {
@@ -27,31 +102,45 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = requireSession(request, ["admin"]);
+  if (!auth.ok) return auth.response;
+
   try {
     ensureAutoUpdateScheduler();
     const body = (await request.json()) as {
-      action?: "check" | "update" | "diagnose" | "config";
+      action?: "check" | "update" | "trigger_task" | "diagnose" | "config";
+      force?: boolean;
       autoRepair?: boolean;
       config?: Partial<UpdaterConfig>;
     };
 
     switch (body.action) {
       case "check": {
-        const state = await checkGitHubUpdates();
-        return NextResponse.json({ ok: true, state });
+        const state = await checkGitHubUpdatesThrottled(Boolean(body.force));
+        const telemetry = getServerTelemetry();
+        return NextResponse.json({ ok: true, state, telemetry });
+      }
+      case "trigger_task": {
+        const task = triggerDetachedScheduledUpdate();
+        const state = readUpdaterState();
+        const telemetry = getServerTelemetry();
+        return NextResponse.json({ ok: true, task, state, telemetry });
       }
       case "update": {
         const result = await performUpdate();
-        return NextResponse.json({ ok: true, ...result });
+        const telemetry = getServerTelemetry();
+        return NextResponse.json({ ok: true, ...result, telemetry });
       }
       case "diagnose": {
         const diagnostics = await runDiagnosticsAndRepair(body.autoRepair ?? true);
         const state = readUpdaterState();
-        return NextResponse.json({ ok: true, diagnostics, state });
+        const telemetry = getServerTelemetry();
+        return NextResponse.json({ ok: true, diagnostics, state, telemetry });
       }
       case "config": {
         const state = updateUpdaterConfig(body.config || {});
-        return NextResponse.json({ ok: true, state });
+        const telemetry = getServerTelemetry();
+        return NextResponse.json({ ok: true, state, telemetry });
       }
       default:
         return NextResponse.json(

@@ -93,6 +93,7 @@ const TuitionPanel = dynamic(() => import("@/components/TuitionPanel"), { ssr: f
 const StudentDossierPanel = dynamic(() => import("@/components/StudentDossierPanel"), { ssr: false });
 const TicketingPanel = dynamic(() => import("@/components/TicketingPanel"), { ssr: false });
 const FloatingAiAssistant = dynamic(() => import("@/components/FloatingAiAssistant"), { ssr: false });
+const CommandPalette = dynamic(() => import("@/components/CommandPalette"), { ssr: false });
 
 interface NavItem {
   id: string;
@@ -134,6 +135,22 @@ export function SchoolCrmApp() {
 
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
+
+  useEffect(() => {
+    const onAiAction = (e: Event) => {
+      const detail = (e as CustomEvent<{ tabId?: string; refreshTargets?: string[] }>).detail;
+      if (detail?.tabId) {
+        setActiveTab(detail.tabId);
+      }
+      if (detail?.refreshTargets && detail.refreshTargets.length > 0) {
+        window.dispatchEvent(new CustomEvent("schoolcrm:toast", {
+          detail: { message: "داده‌های صفحه با موفقیت به‌روزرسانی شد.", type: "success" },
+        }));
+      }
+    };
+    window.addEventListener("schoolcrm:ai-action", onAiAction);
+    return () => window.removeEventListener("schoolcrm:ai-action", onAiAction);
+  }, []);
   const [managementSubTab, setManagementSubTab] = useState<
     "attendance" | "people" | "subjects" | "schedule"
   >("attendance");
@@ -1757,7 +1774,14 @@ export function SchoolCrmApp() {
               {activeTab === "ai-agent-settings" && (currentUser.role === "admin" || currentUser.role === "deputy") && (
                 <AiAgentSettingsPanel />
               )}
-              <FloatingAiAssistant userName={currentUser.name} userRole={ROLE_LABELS[currentUser.role]} />
+              <FloatingAiAssistant userName={currentUser.name} userRole={currentUser.role} />
+              <CommandPalette
+                role={currentUser.role}
+                students={students}
+                classes={accessibleClasses}
+                exams={exams}
+                onSelectTab={(tabId) => setActiveTab(tabId)}
+              />
             </>
           )}
         </main>
@@ -2457,41 +2481,49 @@ export function SchoolCrmApp() {
         </div>
       )}
 
-      {/* Responsive Mobile Bottom Bar */}
+      {/* Responsive Mobile Bottom Bar (< 768px) */}
       {!isStudentMode && (
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-[#E8EAEF] px-1.5 py-1.5 flex items-center justify-around no-print">
-          {allowedNavItems.slice(0, 5).map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
-                  active ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span className="truncate max-w-[64px]">
-                  {item.id === "overview"
-                    ? "خانه"
-                    : item.id === "online-class"
-                    ? "کلاس"
-                    : item.id === "exams"
-                    ? "آزمون"
-                    : item.id === "management"
-                    ? "مدیریت"
-                    : "مشاور AI"}
-                </span>
-              </button>
-            );
-          })}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-[#E8EAEF] px-1.5 py-1.5 flex items-center justify-around no-print">
+          <button
+            onClick={() => setActiveTab("overview")}
+            className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
+              activeTab === "overview" ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
+            }`}
+          >
+            <Home className="w-4 h-4" />
+            <span>خانه</span>
+          </button>
+          <button
+            onClick={() => setActiveTab("management")}
+            className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
+              activeTab === "management" ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>کلاس‌ها</span>
+          </button>
+          <button
+            onClick={() => setActiveTab("exams")}
+            className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
+              activeTab === "exams" ? "text-[#0F766E] bg-[#0F766E]/10" : "text-[#6B7280]"
+            }`}
+          >
+            <FileCheck2 className="w-4 h-4" />
+            <span>آزمون</span>
+          </button>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("schoolcrm:open-ai"))}
+            className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-indigo-600 cursor-pointer"
+          >
+            <Bot className="w-4 h-4" />
+            <span>دستیار AI</span>
+          </button>
           <button
             onClick={() => setMobileMenuOpen(true)}
             className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] font-bold text-[#6B7280] cursor-pointer"
           >
             <Menu className="w-4 h-4" />
-            <span>بیشتر</span>
+            <span>منو</span>
           </button>
         </nav>
       )}

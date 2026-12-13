@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Activity, AlertTriangle, ArrowRight, Eye, Radio, RefreshCw, Server } from "lucide-react";
+import { AutoUpdaterCard } from "@/components/AutoUpdaterCard";
 
 interface CommandCenterData {
   infrastructure: {
@@ -214,6 +215,8 @@ export default function AdminCommandCenterPage() {
             ))}
           </div>
         </div>
+
+        <AutoUpdaterCard />
       </div>
     </div>
   );
