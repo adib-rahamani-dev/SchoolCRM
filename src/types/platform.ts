@@ -34,9 +34,27 @@ export interface AiScopedKey {
   createdAt: string;
 }
 
+export type AiAgentMode = "muse_queue" | "external_llm";
+
+export interface AiQueuedMessage {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: AiToolRole;
+  channel: "assistant" | "counseling" | "study";
+  message: string;
+  contextSummary?: string;
+  status: "pending" | "answered" | "failed";
+  replyText?: string;
+  executedActions?: AiExecutedAction[];
+  createdAt: string;
+  answeredAt?: string;
+}
+
 // ── 1. External AI Agent & Assistant ──
 export interface AiAgentConfig {
   enabled: boolean;
+  mode?: AiAgentMode;
   apiKey: string; // Bearer key for incoming /api/v1/ai-agent/* & /api/mcp calls (admin master)
   scopedKeys?: AiScopedKey[]; // Optional role-scoped Bearer keys for MCP / external connectors
   agentBaseUrl: string; // Outgoing OpenAI-compatible or custom webhook URL
@@ -49,6 +67,7 @@ export interface AiAgentConfig {
 
 export const DEFAULT_AI_AGENT_CONFIG: AiAgentConfig = {
   enabled: true,
+  mode: "muse_queue",
   apiKey: "",
   scopedKeys: [],
   agentBaseUrl: "",

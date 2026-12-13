@@ -38,6 +38,7 @@ const META_MUSE_PRESETS = [
 
 export default function AiAgentSettingsPanel() {
   const [config, setConfig] = useState<AiAgentConfig | null>(null);
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testingMcp, setTestingMcp] = useState(false);
@@ -47,13 +48,20 @@ export default function AiAgentSettingsPanel() {
   const [scopedRole, setScopedRole] = useState<AiToolRole>("teacher");
   const [scopedActorId, setScopedActorId] = useState("");
 
-  useEffect(() => {
-    fetch("/api/ai/agent-config")
+  function loadConfig() {
+    fetch("/api/ai/agent-config", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.config) setConfig(d.config);
+        if (typeof d?.pendingQueueCount === "number") {
+          setPendingQueueCount(d.pendingQueueCount);
+        }
       })
       .catch(() => {});
+  }
+
+  useEffect(() => {
+    loadConfig();
   }, []);
 
   function copyText(id: string, text: string) {
@@ -182,10 +190,93 @@ export default function AiAgentSettingsPanel() {
   const openApiUrl = "https://crm.redt.pro/api/v1/ai-agent/openapi.json";
   const museSetupMessage = `Connect to SchoolCRM Remote MCP Server:\n- MCP Endpoint (Streamable HTTP): ${mcpUrl}\n- OpenAPI 3.1 Spec: ${openApiUrl}\n- Auth: Bearer Token (store ONLY in Muse Secure Credentials Store)`;
 
+  const museQueueInstruction = `به عنوان دستیار رسمی SchoolCRM، هر چند دقیقه ابزار MCP زیر را اجرا کن:\n1) ابزار get_pending_ai_messages را صدا بزن تا پیام‌های در انتظار را بگیری.\n2) متناسب با userRole هر کاربر (student / teacher / admin / parent) و با استفاده از ابزارهای مجاز همان نقش، پاسخ دقیق فارسی آماده کن.\n3) پاسخ را با ابزار reply_to_ai_message (شامل messageId و replyText) ثبت کن تا بلافاصله برای کاربر نمایش داده شود.`;
+
   const curlSample = `curl -X POST "${mcpUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${config.apiKey || "YOUR_AI_AGENT_API_KEY"}" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`;
 
   return (
     <div dir="rtl" className="space-y-6">
+      {/* Mode Switcher + Live Queue Banner */}
+      <div className="rounded-2xl border border-indigo-200/80 bg-white/95 p-5 shadow-sm dark:border-indigo-900/50 dark:bg-slate-900">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              حالت پردازش دستیار هوشمند (Muse Relay Queue vs External LLM)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              در حالت صف MCP، پیام‌های کاربران بدون نیاز به کلید مدل خارجی مستقیماً توسط Meta Muse پاسخ داده می‌شوند.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-bold text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+              پیام‌های در انتظار پاسخ میوز: {pendingQueueCount}
+            </span>
+            <button
+              type="button"
+              onClick={loadConfig}
+              title="بروزرسانی شمارنده صف"
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setConfig({ ...config, mode: "muse_queue" })}
+            className={`rounded-xl border p-3.5 text-right transition ${
+              (config.mode ?? "muse_queue") === "muse_queue"
+                ? "border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 dark:bg-indigo-950/40"
+                : "border-slate-200 bg-slate-50/60 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/40"
+            }`}
+          >
+            <div className="text-xs font-bold text-slate-900 dark:text-white">
+              کنترل مستقیم توسط میوز (صف MCP — بدون نیاز به کلید مدل)
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              پیام‌ها در صف `aiMessageQueue` قرار می‌گیرند و میوز از طریق `get_pending_ai_messages` و `reply_to_ai_message` پاسخ می‌دهد.
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfig({ ...config, mode: "external_llm" })}
+            className={`rounded-xl border p-3.5 text-right transition ${
+              config.mode === "external_llm"
+                ? "border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 dark:bg-indigo-950/40"
+                : "border-slate-200 bg-slate-50/60 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/40"
+            }`}
+          >
+            <div className="text-xs font-bold text-slate-900 dark:text-white">
+              اتصال مستقیم به API مدل
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              ارسال مستقیم گفتگوها به Endpoint و کلید مدل OpenAI-compatible یا Meta Model API.
+            </div>
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+          <span className="text-[11px] text-slate-600 dark:text-slate-300">
+            دستورالعمل آماده برای Meta Muse جهت پردازش دوره‌ای صف پیام‌ها:
+          </span>
+          <button
+            type="button"
+            onClick={() => copyText("muse-queue-inst", museQueueInstruction)}
+            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+          >
+            {copiedId === "muse-queue-inst" ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            کپی دستورالعمل صف میوز
+          </button>
+        </div>
+      </div>
+
       {/* Outbound LLM / Meta Model API */}
       <div className="rounded-2xl border border-slate-200/80 bg-white/90 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

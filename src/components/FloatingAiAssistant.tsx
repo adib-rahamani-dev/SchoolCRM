@@ -15,7 +15,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { AiChatMessage, AiExecutedAction } from "@/types/platform";
+import type { AiChatMessage, AiExecutedAction, AiQueuedMessage } from "@/types/platform";
 
 interface Props {
   userName: string;
@@ -66,6 +66,8 @@ function getRoleMeta(role: string): {
 export default function FloatingAiAssistant({ userName, userRole }: Props) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const [pendingMessages, setPendingMessages] = useState<AiQueuedMessage[]>([]);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -86,16 +88,38 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.messages) setMessages(data.messages);
+        if (Array.isArray(data?.pendingMessages)) {
+          setPendingMessages(data.pendingMessages);
+        }
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
   }, [open, loaded]);
 
   useEffect(() => {
+    if (!open || pendingMessages.length === 0) return;
+    const timer = setInterval(() => {
+      fetch("/api/v1/ai-agent/chat", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.messages) setMessages(data.messages);
+          if (Array.isArray(data?.pendingMessages)) {
+            setPendingMessages(data.pendingMessages);
+            if (data.pendingMessages.length === 0) {
+              setQueuedNotice(null);
+            }
+          }
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [open, pendingMessages.length]);
+
+  useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, open, loading]);
+  }, [messages, pendingMessages.length, open, loading]);
 
   function dispatchRefreshAndJump(action: AiExecutedAction, navigate = false) {
     window.dispatchEvent(
@@ -126,6 +150,14 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
       const data = await res.json();
       if (data?.messages) {
         setMessages(data.messages);
+      }
+      if (Array.isArray(data?.pendingMessages)) {
+        setPendingMessages(data.pendingMessages);
+      }
+      if (data?.queued && data?.notice) {
+        setQueuedNotice(data.notice);
+      } else {
+        setQueuedNotice(null);
       }
       if (Array.isArray(data?.executedActions) && data.executedActions.length > 0) {
         for (const act of data.executedActions as AiExecutedAction[]) {
@@ -163,6 +195,8 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
   async function handleClear() {
     await fetch("/api/v1/ai-agent/chat", { method: "DELETE" });
     setMessages([]);
+    setPendingMessages([]);
+    setQueuedNotice(null);
   }
 
   return (
@@ -362,6 +396,24 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
                 )}
               </div>
             ))}
+
+            {pendingMessages.length > 0 && (
+              <div className="flex justify-end">
+                <div className="max-w-[88%] rounded-2xl border border-violet-200 bg-violet-50/90 px-3.5 py-2.5 text-xs text-violet-900 dark:border-violet-800/60 dark:bg-violet-950/50 dark:text-violet-100">
+                  <div className="flex items-center gap-2 font-bold">
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-500 opacity-75" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-violet-600" />
+                    </span>
+                    <span>در انتظار پاسخ میوز...</span>
+                  </div>
+                  <p className="mt-1 text-[11px] opacity-85">
+                    {queuedNotice ||
+                      "پیام شما در صف دستیار میوز قرار دارد و به محض پاسخ در همین صفحه نمایش داده می‌شود."}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {loading && (
               <div className="flex justify-end">

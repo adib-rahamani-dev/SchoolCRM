@@ -22,6 +22,7 @@ import {
 import { hashPassword, sanitizeText } from "@/lib/security";
 import { getTehranDateKey, getTehranPersianDate } from "@/lib/tehranTime";
 import type {
+  AiChatMessage,
   AiExecutedAction,
   AiPendingAction,
   AiToolRiskLevel,
@@ -1383,6 +1384,165 @@ const triggerDbBackupTool = defineTool({
   },
 });
 
+const getPendingAiMessagesTool = defineTool({
+  name: "get_pending_ai_messages",
+  description:
+    "دریافت پیام‌های در انتظار پاسخ از صف دستیار میوز (به ترتیب قدیمی‌ترین به جدیدترین) همراه با نقش و خلاصه زمینه ایمن هر کاربر.",
+  inputSchema: z.object({
+    limit: z.number().int().min(1).max(50).optional().describe("حداکثر تعداد پیام‌ها (پیش‌فرض ۲۰)"),
+  }),
+  allowedRoles: ["admin"],
+  riskLevel: "read",
+  async execute(args) {
+    const db = await readSchoolDb();
+    const limit = args.limit ?? 20;
+    const allStudents = resolveStudentsList(db);
+    const allStaff = resolveStaffList(db);
+
+    const pending = (db.aiMessageQueue ?? [])
+      .filter((m) => m.status === "pending")
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+      .slice(0, limit)
+      .map((item) => {
+        let roleContext = "";
+        if (item.userRole === "student") {
+          const st = allStudents.find((s) => s.id === item.userId);
+          roleContext = st
+            ? `دانش‌آموز کلاس ${st.classCode} | معدل: ${st.gpa} | حضور: ${st.attendanceRate}%`
+            : "دانش‌آموز";
+        } else if (item.userRole === "teacher") {
+          const staff = allStaff.find((s) => s.id === item.userId);
+          roleContext = staff
+            ? `${staff.roleTitle} | کلاس‌های مجاز: ${staff.assignedClasses.join("، ") || "نامشخص"}`
+            : "دبیر";
+        } else if (item.userRole === "admin") {
+          roleContext = `مدیر کل | ${allStudents.length} دانش‌آموز، ${allStaff.length} پرسنل`;
+        } else {
+          roleContext = "اولیا";
+        }
+
+        const sanitizedSummary = [roleContext, item.contextSummary]
+          .filter(Boolean)
+          .join(" | ")
+          .slice(0, 400);
+
+        return {
+          id: item.id,
+          userId: item.userId,
+          userName: item.userName,
+          userRole: item.userRole,
+          channel: item.channel,
+          message: item.message,
+          contextSummary: sanitizedSummary,
+          createdAt: item.createdAt,
+        };
+      });
+
+    return {
+      title: "صف پیام‌های در انتظار میوز",
+      summary: `${pending.length} پیام در انتظار پاسخ میوز یافت شد.`,
+      data: { count: pending.length, items: pending },
+      tabId: "ai-agent-settings",
+    };
+  },
+});
+
+const replyToAiMessageTool = defineTool({
+  name: "reply_to_ai_message",
+  description:
+    "ارسال پاسخ میوز به یک پیام در صف انتظار، ثبت در تاریخچه گفتگوی کاربر و ارسال اعلان درون‌برنامه‌ای.",
+  inputSchema: z.object({
+    messageId: z.string().min(1).describe("شناسه پیام در صف"),
+    replyText: z.string().min(1).max(6000).describe("متن پاسخ فارسی میوز"),
+    executedActions: z
+      .array(
+        z.object({
+          tool: z.string(),
+          title: z.string(),
+          summary: z.string(),
+          linkUrl: z.string().optional(),
+          tabId: z.string().optional(),
+        })
+      )
+      .optional()
+      .describe("لیست اکشن‌های انجام‌شده توسط میوز (اختیاری)"),
+  }),
+  allowedRoles: ["admin"],
+  riskLevel: "write_safe",
+  async execute(args, ctx) {
+    const db = await readSchoolDb();
+    const queue = db.aiMessageQueue ?? [];
+    const idx = queue.findIndex((m) => m.id === args.messageId);
+    if (idx < 0) {
+      throw new Error(`پیام با شناسه «${args.messageId}» در صف یافت نشد.`);
+    }
+
+    const item = queue[idx];
+    const now = new Date().toISOString();
+    const cleanReply = args.replyText.trim();
+    const actions: AiExecutedAction[] = (args.executedActions ?? []).map((a) => ({
+      tool: a.tool,
+      title: a.title,
+      summary: a.summary,
+      ...(a.linkUrl ? { linkUrl: a.linkUrl } : {}),
+      ...(a.tabId ? { tabId: a.tabId } : {}),
+    }));
+
+    queue[idx] = {
+      ...item,
+      status: "answered",
+      replyText: cleanReply,
+      ...(actions.length > 0 ? { executedActions: actions } : {}),
+      answeredAt: now,
+    };
+    db.aiMessageQueue = queue;
+
+    const assistantMsg: AiChatMessage = {
+      id: `msg-${Date.now()}-muse`,
+      role: "assistant",
+      content: cleanReply,
+      createdAt: now,
+      source: "external_agent",
+      ...(actions.length > 0 ? { executedActions: actions } : {}),
+    };
+
+    const existingHistory = db.aiChatHistories?.[item.userId] ?? [];
+    db.aiChatHistories = {
+      ...(db.aiChatHistories ?? {}),
+      [item.userId]: [...existingHistory, assistantMsg].slice(-50),
+    };
+
+    db.directLetters = [
+      {
+        id: `ltr-muse-${Date.now()}`,
+        recipientId: item.userId,
+        recipientName: item.userName,
+        senderId: ctx.actorId,
+        senderName: "دستیار هوشمند میوز",
+        senderRoleTitle: "دستیار هوش مصنوعی",
+        title: "پاسخ جدید از دستیار میوز",
+        body: cleanReply.slice(0, 500),
+        createdAt: now,
+      },
+      ...db.directLetters,
+    ].slice(0, 500);
+
+    await writeSchoolDb(db);
+
+    return {
+      title: `پاسخ به ${item.userName} ثبت شد`,
+      summary: `پیام ${item.id} پاسخ داده شد و اعلان درون‌برنامه‌ای ارسال گردید.`,
+      data: {
+        messageId: item.id,
+        userId: item.userId,
+        userName: item.userName,
+        answeredAt: now,
+      },
+      tabId: "ai-agent-settings",
+    };
+  },
+});
+
 const revokeReportCardLinkTool = defineTool({
   name: "revoke_report_card_link",
   description: "لغو و غیرفعال‌سازی لینک اشتراک‌گذاری کارنامه (عملیات حساس).",
@@ -1455,6 +1615,8 @@ export const AI_TOOL_REGISTRY: AiToolDefinition[] = [
   sendSchoolBroadcastTool,
   triggerDbBackupTool,
   revokeReportCardLinkTool,
+  getPendingAiMessagesTool,
+  replyToAiMessageTool,
 ];
 
 export function getToolsForRole(role: AiToolRole): AiToolDefinition[] {

@@ -31,6 +31,7 @@ import {
   type AiChatMessage,
   type AiCounselingPlan,
   type AiPendingAction,
+  type AiQueuedMessage,
   type AiStudySession,
   type ExamAutosaveState,
   type QuestionBankItem,
@@ -198,6 +199,7 @@ export interface SchoolDbData {
   schemaVersion?: number;
   aiAgentConfig?: AiAgentConfig;
   aiChatHistories?: Record<string, AiChatMessage[]>;
+  aiMessageQueue?: AiQueuedMessage[];
   aiPendingActions?: Record<string, AiPendingAction>;
   aiCounselingPlans?: AiCounselingPlan[];
   aiStudySessions?: AiStudySession[];
@@ -279,6 +281,7 @@ export function createDefaultDb(): SchoolDbData {
     schemaVersion: 2,
     aiAgentConfig: { ...DEFAULT_AI_AGENT_CONFIG },
     aiChatHistories: {},
+    aiMessageQueue: [],
     aiCounselingPlans: [],
     aiStudySessions: [],
     questionBank: [],
@@ -401,10 +404,21 @@ export function hydrateDb(parsed: Partial<SchoolDbData>): SchoolDbData {
     aiAgentConfig: {
       ...DEFAULT_AI_AGENT_CONFIG,
       ...(isPlainObject(parsed.aiAgentConfig) ? parsed.aiAgentConfig : {}),
+      mode:
+        isPlainObject(parsed.aiAgentConfig) && parsed.aiAgentConfig.mode
+          ? parsed.aiAgentConfig.mode
+          : isPlainObject(parsed.aiAgentConfig) &&
+            typeof parsed.aiAgentConfig.agentApiKey === "string" &&
+            parsed.aiAgentConfig.agentApiKey.trim().length > 0
+          ? "external_llm"
+          : "muse_queue",
     },
     aiChatHistories: isPlainObject(parsed.aiChatHistories)
       ? parsed.aiChatHistories
       : {},
+    aiMessageQueue: Array.isArray(parsed.aiMessageQueue)
+      ? parsed.aiMessageQueue
+      : [],
     aiCounselingPlans: Array.isArray(parsed.aiCounselingPlans)
       ? parsed.aiCounselingPlans
       : [],

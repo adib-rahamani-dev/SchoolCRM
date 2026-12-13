@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateAiAgentRequest, resolveAiToolRole } from "@/lib/aiAgentAuth";
@@ -13,11 +14,13 @@ import type {
   AiChatMessage,
   AiExecutedAction,
   AiPendingAction,
+  AiQueuedMessage,
   AiToolRole,
 } from "@/types/platform";
 
 const chatSchema = z.object({
   message: z.string().min(1).max(4000),
+  channel: z.enum(["assistant", "counseling", "study"]).optional(),
   contextSummary: z.string().optional(),
 });
 
@@ -140,11 +143,21 @@ export async function GET(req: NextRequest) {
   }
   const actorId = auth.actorId || auth.session?.userId || "external-agent";
   const db = await readSchoolDb();
+  const cfg = db.aiAgentConfig;
+  const effectiveMode =
+    cfg?.mode === "external_llm" && cfg?.agentApiKey?.trim() && cfg?.agentBaseUrl?.trim()
+      ? "external_llm"
+      : "muse_queue";
   const messages = db.aiChatHistories?.[actorId] ?? [];
+  const pendingMessages = (db.aiMessageQueue ?? []).filter(
+    (m) => m.userId === actorId && m.status === "pending"
+  );
   return NextResponse.json({
     userId: actorId,
     role: auth.actorRole ?? resolveAiToolRole(auth.session?.role),
+    mode: effectiveMode,
     messages,
+    pendingMessages,
   });
 }
 
@@ -195,6 +208,49 @@ export async function POST(req: NextRequest) {
     content: parsed.data.message,
     createdAt: new Date().toISOString(),
   };
+
+  const effectiveMode =
+    cfg?.mode === "external_llm" && cfg?.agentApiKey?.trim() && cfg?.agentBaseUrl?.trim()
+      ? "external_llm"
+      : "muse_queue";
+
+  if (effectiveMode === "muse_queue") {
+    const queuedItem: AiQueuedMessage = {
+      id: `mq-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+      userId: actorId,
+      userName: actorName,
+      userRole: actorRole,
+      channel: parsed.data.channel ?? "assistant",
+      message: parsed.data.message,
+      ...(parsed.data.contextSummary ? { contextSummary: parsed.data.contextSummary } : {}),
+      status: "pending",
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextHistory = [...existing, userMsg].slice(-50);
+    db.aiChatHistories = {
+      ...(db.aiChatHistories ?? {}),
+      [actorId]: nextHistory,
+    };
+    db.aiMessageQueue = [...(db.aiMessageQueue ?? []), queuedItem].slice(-300);
+    await writeSchoolDb(db);
+
+    const pendingMessages = db.aiMessageQueue.filter(
+      (m) => m.userId === actorId && m.status === "pending"
+    );
+
+    return NextResponse.json({
+      ok: true,
+      queued: true,
+      mode: "muse_queue",
+      messageId: queuedItem.id,
+      status: "pending",
+      notice:
+        "پیام شما برای دستیار میوز ارسال شد؛ به محض پاسخ در همین صفحه نمایش داده می‌شود.",
+      messages: nextHistory,
+      pendingMessages,
+    });
+  }
 
   let replyText = "";
   let source: "internal" | "external_agent" = "internal";

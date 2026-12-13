@@ -9,6 +9,7 @@ import { DEFAULT_AI_AGENT_CONFIG, type AiToolRole } from "@/types/platform";
 
 const configUpdateSchema = z.object({
   enabled: z.boolean().optional(),
+  mode: z.enum(["muse_queue", "external_llm"]).optional(),
   apiKey: z.string().optional(),
   agentBaseUrl: z.string().optional(),
   agentApiKey: z.string().optional(),
@@ -34,8 +35,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   const db = await readSchoolDb();
+  const pendingQueueCount = (db.aiMessageQueue ?? []).filter(
+    (m) => m.status === "pending"
+  ).length;
   return NextResponse.json({
     config: db.aiAgentConfig ?? DEFAULT_AI_AGENT_CONFIG,
+    pendingQueueCount,
     envApiKeyConfigured: Boolean(process.env.AI_AGENT_API_KEY),
   });
 }
