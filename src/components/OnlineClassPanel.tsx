@@ -416,7 +416,7 @@ export function OnlineClassPanel({
             participantName,
             externalUserId,
             role,
-            ttlSeconds: 1200,
+            ttlSeconds: 21600,
           }),
         });
         const lkData = await lkRes.json();
@@ -440,7 +440,7 @@ export function OnlineClassPanel({
           participantName,
           externalUserId,
           role,
-          ttlSeconds: 1200,
+          ttlSeconds: 21600,
         }),
       });
       const data = await res.json();
@@ -461,7 +461,7 @@ export function OnlineClassPanel({
           participantName,
           externalUserId,
           role,
-          ttlSeconds: 1200,
+          ttlSeconds: 21600,
         }),
       });
       const lkData = await lkRes.json();

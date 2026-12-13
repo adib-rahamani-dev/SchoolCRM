@@ -114,7 +114,7 @@ export async function POST(request: Request) {
           participantName: effectiveName,
           externalUserId: effectiveUserId,
           role: effectiveRole,
-          ttlSeconds,
+          ttlSeconds: Math.max(21600, ttlSeconds),
           allowedOrigins: [derivedOrigin],
         }),
       }
