@@ -15,7 +15,12 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { AiChatMessage, AiExecutedAction, AiQueuedMessage } from "@/types/platform";
+import type {
+  AiChatMessage,
+  AiExecutedAction,
+  AiQueuedMessage,
+  MuseScheduleState,
+} from "@/types/platform";
 
 interface Props {
   userName: string;
@@ -67,6 +72,7 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [pendingMessages, setPendingMessages] = useState<AiQueuedMessage[]>([]);
+  const [museSchedule, setMuseSchedule] = useState<MuseScheduleState | null>(null);
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -104,6 +110,9 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
           setQueuedNotice(null);
         }
       }
+      if (data?.museSchedule) {
+        setMuseSchedule(data.museSchedule as MuseScheduleState);
+      }
     } catch {
       // ignore transient network errors during background poll
     }
@@ -116,12 +125,14 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
 
   useEffect(() => {
     if (!open) return;
+    // Pause rapid 3s polling during sleep hours (23:50-08:00 Tehran) to save server resources
+    if (museSchedule && !museSchedule.isAwake) return;
     const intervalMs = pendingMessages.length > 0 ? 3000 : 10000;
     const timer = setInterval(() => {
       void syncFromServer();
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [open, pendingMessages.length]);
+  }, [open, pendingMessages.length, museSchedule?.isAwake]);
 
   useEffect(() => {
     if (scrollRef.current && (messages.length > prevMsgCountRef.current || open)) {
@@ -249,6 +260,15 @@ export default function FloatingAiAssistant({ userName, userRole }: Props) {
                   </span>
                 </div>
                 <div className="text-[11px] text-indigo-100">{userName}</div>
+                {museSchedule && (
+                  <div className="mt-0.5 text-[10px] font-medium text-white/95">
+                    {!museSchedule.isAwake
+                      ? "🌙 حالت استراحت شبانه (۲۳:۵۰ تا ۰۸:۰۰) — پیام شما برای ساعت ۸ صبح ثبت می‌شود"
+                      : museSchedule.isHealthy
+                      ? "🟢 میوز آنلاین (پاسخ هر ۳ دقیقه)"
+                      : "🟡 میوز در انتظار بیداری بعدی"}
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-1">

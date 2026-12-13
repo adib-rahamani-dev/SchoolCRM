@@ -595,14 +595,14 @@ export function getServerTelemetry(): ServerTelemetry {
       resolveRuntimeFile(["autoupdate", ".log"]),
       path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, "autoupdate.log"),
     ],
-    30
+    40
   );
   const watchdogLogLines = readTailLines(
     [
       resolveRuntimeFile(["watchdog", ".log"]),
       path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, "watchdog.log"),
     ],
-    30
+    40
   );
 
   const rollbackDetected = autoupdateLogLines.some(
@@ -634,5 +634,153 @@ export function triggerDetachedScheduledUpdate(): { started: boolean; method: st
     return { started: true, method: "SchoolCRM_AutoUpdate" };
   } catch {
     return { started: false, method: "fallback" };
+  }
+}
+
+export interface VersionControlOverview {
+  branch: string;
+  head: CommitSummary | null;
+  originMainHash: string | null;
+  behindCount: number;
+  commits: CommitSummary[];
+  hasNextPrevRollback: boolean;
+  lastDeployStatus: "SUCCESS" | "FAILED" | "ROLLBACK";
+  cachedAt: string;
+}
+
+const globalForVc = globalThis as typeof globalThis & {
+  __schoolCrmVcCache?: { data: VersionControlOverview; fetchedAt: number };
+};
+
+export async function getVersionControlOverview(
+  force = false
+): Promise<VersionControlOverview> {
+  const now = Date.now();
+  if (
+    !force &&
+    globalForVc.__schoolCrmVcCache &&
+    now - globalForVc.__schoolCrmVcCache.fetchedAt < 60_000
+  ) {
+    return globalForVc.__schoolCrmVcCache.data;
+  }
+
+  const state = readUpdaterState();
+  const branch = state.config.branch || "main";
+  let currentBranch = branch;
+  try {
+    const { stdout } = await runCmd("git rev-parse --abbrev-ref HEAD", 5000);
+    if (stdout.trim()) currentBranch = stdout.trim();
+  } catch {
+    // keep default
+  }
+
+  const head = await getCommitInfo("HEAD");
+  const originCommit = await getCommitInfo(`origin/${branch}`);
+
+  let behindCount = state.behindCount;
+  try {
+    const { stdout } = await runCmd(
+      `git rev-list --count HEAD..origin/${branch}`,
+      5000
+    );
+    const parsed = Number.parseInt(stdout.trim(), 10);
+    if (!Number.isNaN(parsed)) behindCount = parsed;
+  } catch {
+    // keep state.behindCount
+  }
+
+  let commits: CommitSummary[] = [];
+  try {
+    const { stdout } = await runCmd(
+      `git log -n 15 --pretty=format:"%H|%h|%s|%an|%cI"`,
+      8000
+    );
+    commits = stdout
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const [hash, shortHash, message, author, date] = line.split("|");
+        return { hash, shortHash, message, author, date };
+      });
+  } catch {
+    commits = [];
+  }
+
+  let hasNextPrevRollback = false;
+  try {
+    hasNextPrevRollback =
+      fs.existsSync(/*turbopackIgnore: true*/ resolveRuntimeFile([".next_prev"])) ||
+      fs.existsSync(
+        /*turbopackIgnore: true*/ path.resolve(/*turbopackIgnore: true*/ WORKSPACE_ROOT, ".next_prev")
+      );
+  } catch {
+    hasNextPrevRollback = false;
+  }
+
+  const telemetry = getServerTelemetry();
+  const lastDeployStatus: VersionControlOverview["lastDeployStatus"] =
+    telemetry.rollbackDetected
+      ? "ROLLBACK"
+      : state.lastStatus === "error"
+      ? "FAILED"
+      : "SUCCESS";
+
+  const overview: VersionControlOverview = {
+    branch: currentBranch,
+    head,
+    originMainHash: originCommit?.shortHash ?? null,
+    behindCount,
+    commits,
+    hasNextPrevRollback,
+    lastDeployStatus,
+    cachedAt: new Date().toISOString(),
+  };
+
+  globalForVc.__schoolCrmVcCache = { data: overview, fetchedAt: now };
+  return overview;
+}
+
+export function triggerRollbackTask(): { started: boolean; message: string } {
+  try {
+    const nextPrevRuntime = resolveRuntimeFile([".next_prev"]);
+    const nextPrevLocal = path.resolve(
+      /*turbopackIgnore: true*/ WORKSPACE_ROOT,
+      ".next_prev"
+    );
+    const exists =
+      fs.existsSync(/*turbopackIgnore: true*/ nextPrevRuntime) ||
+      fs.existsSync(/*turbopackIgnore: true*/ nextPrevLocal);
+
+    if (!exists) {
+      return { started: false, message: "اسنپ‌شات .next_prev برای بازگشت یافت نشد." };
+    }
+
+    const triggerFile = resolveRuntimeFile([".rollback.trigger"]);
+    fs.writeFileSync(/*turbopackIgnore: true*/ triggerFile, new Date().toISOString(), "utf8");
+
+    const psScript = `
+      $root = if ($env:SCHOOL_ROOT_DIR) { $env:SCHOOL_ROOT_DIR } else { '${WORKSPACE_ROOT.replace(/'/g, "''")}' }
+      $prev = Join-Path $root '.next_prev'
+      $curr = Join-Path $root '.next'
+      if (Test-Path $prev) {
+        if (Test-Path $curr) { Remove-Item -Recurse -Force $curr -ErrorAction SilentlyContinue }
+        Rename-Item -Path $prev -NewName '.next' -Force
+        Start-ScheduledTask -TaskName 'SchoolCRM_AutoUpdate' -ErrorAction SilentlyContinue
+      }
+    `.trim();
+
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript],
+      { detached: true, stdio: "ignore" }
+    );
+    child.unref();
+    return {
+      started: true,
+      message: "فرآیند بازگشت به نسخه قبلی (.next_prev) در پس‌زمینه آغاز شد.",
+    };
+  } catch {
+    return { started: false, message: "خطا در اجرای فرآیند بازگشت به نسخه قبلی." };
   }
 }

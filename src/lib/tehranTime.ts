@@ -358,3 +358,35 @@ export function getConnectionBadge(
     dotClass: "bg-emerald-500 animate-pulse",
   };
 }
+
+export function getMuseScheduleState(opts?: {
+  lastWakeAt?: string | null;
+}): {
+  isAwake: boolean;
+  windowLabel: string;
+  lastWakeAt: string | null;
+  isHealthy: boolean;
+  minutesSinceWake: number | null;
+} {
+  const mins = getTehranMinutesOfDay();
+  // Awake 08:00 (480) to 23:50 (1430); Sleeping 23:50 to 08:00
+  const isAwake = mins >= 8 * 60 && mins < 23 * 60 + 50;
+  const lastWakeAt = opts?.lastWakeAt ?? null;
+  let minutesSinceWake: number | null = null;
+  if (lastWakeAt) {
+    const ms = new Date(lastWakeAt).getTime();
+    if (!Number.isNaN(ms)) {
+      minutesSinceWake = Math.max(0, Math.round((Date.now() - ms) / 60_000));
+    }
+  }
+  const isHealthy = Boolean(
+    isAwake && minutesSinceWake !== null && minutesSinceWake <= 10
+  );
+  return {
+    isAwake,
+    windowLabel: "08:00 - 23:50",
+    lastWakeAt,
+    isHealthy,
+    minutesSinceWake,
+  };
+}

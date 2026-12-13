@@ -36,6 +36,23 @@ export interface AiScopedKey {
 
 export type AiAgentMode = "muse_queue" | "external_llm";
 
+export interface MuseHealthState {
+  lastWakeAt: string | null;
+  lastMethod: string | null;
+  wakesToday: number;
+  repliesToday: number;
+  avgResponseSec: number;
+  todayKey: string;
+}
+
+export interface MuseScheduleState {
+  isAwake: boolean;
+  windowLabel: string;
+  lastWakeAt: string | null;
+  isHealthy: boolean;
+  minutesSinceWake: number | null;
+}
+
 export interface AiQueuedMessage {
   id: string;
   userId: string;

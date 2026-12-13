@@ -9,6 +9,8 @@ import {
   type AiToolContext,
 } from "@/lib/aiToolRegistry";
 import { getClientMeta, isPrivateOrLoopbackUrl } from "@/lib/rbac";
+import { getMuseHealthSnapshot } from "@/lib/museHeartbeat";
+import { getMuseScheduleState } from "@/lib/tehranTime";
 import { readSchoolDb, writeSchoolDb } from "@/lib/db";
 import type {
   AiChatMessage,
@@ -196,6 +198,8 @@ export async function GET(req: NextRequest) {
   const pendingMessages = (db.aiMessageQueue ?? []).filter(
     (m) => m.userId === actorId && m.status === "pending"
   );
+  const museHealth = await getMuseHealthSnapshot();
+  const museSchedule = getMuseScheduleState({ lastWakeAt: museHealth.lastWakeAt });
 
   return NextResponse.json(
     {
@@ -204,6 +208,7 @@ export async function GET(req: NextRequest) {
       mode: effectiveMode,
       messages: baseMessages,
       pendingMessages,
+      museSchedule,
     },
     {
       headers: {

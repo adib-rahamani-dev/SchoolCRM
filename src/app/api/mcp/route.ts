@@ -5,7 +5,8 @@ import {
   getMcpToolsForRole,
   type AiToolContext,
 } from "@/lib/aiToolRegistry";
-import { appendAuditLog } from "@/lib/db";
+import { appendAuditLog, readSchoolDb } from "@/lib/db";
+import { recordMuseHeartbeat } from "@/lib/museHeartbeat";
 import { getClientMeta } from "@/lib/rbac";
 
 interface JsonRpcRequest {
@@ -83,6 +84,8 @@ export async function POST(req: NextRequest) {
   const actorRole = auth.actorRole ?? resolveAiToolRole(auth.session?.role);
   const { ip, userAgent } = getClientMeta(req);
 
+  void recordMuseHeartbeat({ method: body.method });
+
   switch (body.method) {
     case "initialize": {
       return rpcOk(body.id, {
@@ -98,7 +101,7 @@ export async function POST(req: NextRequest) {
     }
 
     case "notifications/initialized": {
-      return new NextResponse(null, { status: 204 });
+      return rpcOk(body.id ?? null, { ok: true });
     }
 
     case "ping": {
@@ -135,9 +138,29 @@ export async function POST(req: NextRequest) {
       };
 
       try {
+        let replyLatencySec: number | undefined;
+        if (toolName === "reply_to_ai_message" && typeof rawArgs.messageId === "string") {
+          const db = await readSchoolDb();
+          const qItem = (db.aiMessageQueue ?? []).find((m) => m.id === rawArgs.messageId);
+          if (qItem?.createdAt) {
+            replyLatencySec = Math.max(
+              1,
+              Math.round((Date.now() - new Date(qItem.createdAt).getTime()) / 1000)
+            );
+          }
+        }
+
         const outcome = await executeAiTool(toolName, rawArgs, ctx, {
           confirmSensitive: confirmed,
         });
+
+        if (toolName === "reply_to_ai_message" && outcome.status === "executed") {
+          void recordMuseHeartbeat({
+            method: "tools/call:reply_to_ai_message",
+            replyLatencySec,
+            forcePersist: true,
+          });
+        }
 
         if (outcome.status === "pending_confirmation") {
           await appendAuditLog({

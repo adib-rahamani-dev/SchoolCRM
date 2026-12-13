@@ -3,13 +3,16 @@ import {
   checkGitHubUpdatesThrottled,
   ensureAutoUpdateScheduler,
   getServerTelemetry,
+  getVersionControlOverview,
   performUpdate,
   readUpdaterState,
   runDiagnosticsAndRepair,
   triggerDetachedScheduledUpdate,
+  triggerRollbackTask,
   updateUpdaterConfig,
   type UpdaterConfig,
 } from "@/lib/autoUpdater";
+import { appendAuditLog } from "@/lib/db";
 import { hamyarFetch } from "@/lib/hamyar";
 import { requireSession } from "@/lib/rbac";
 
@@ -84,12 +87,19 @@ export async function GET(request: NextRequest) {
   try {
     ensureAutoUpdateScheduler();
     const fresh = request.nextUrl.searchParams.get("fresh") === "1";
-    const [state, hamyarHealth] = await Promise.all([
+    const [state, hamyarHealth, versionControl] = await Promise.all([
       fresh ? checkGitHubUpdatesThrottled(false) : Promise.resolve(readUpdaterState()),
       fetchHamyarHealthSnapshot(),
+      getVersionControlOverview(fresh),
     ]);
     const telemetry = getServerTelemetry();
-    return NextResponse.json({ ok: true, state, telemetry, hamyarHealth });
+    return NextResponse.json({
+      ok: true,
+      state,
+      telemetry,
+      hamyarHealth,
+      versionControl,
+    });
   } catch (err) {
     return NextResponse.json(
       {
@@ -108,7 +118,7 @@ export async function POST(request: NextRequest) {
   try {
     ensureAutoUpdateScheduler();
     const body = (await request.json()) as {
-      action?: "check" | "update" | "trigger_task" | "diagnose" | "config";
+      action?: "check" | "update" | "trigger_task" | "rollback" | "diagnose" | "config";
       force?: boolean;
       autoRepair?: boolean;
       config?: Partial<UpdaterConfig>;
@@ -118,13 +128,50 @@ export async function POST(request: NextRequest) {
       case "check": {
         const state = await checkGitHubUpdatesThrottled(Boolean(body.force));
         const telemetry = getServerTelemetry();
-        return NextResponse.json({ ok: true, state, telemetry });
+        const versionControl = await getVersionControlOverview(true);
+        return NextResponse.json({ ok: true, state, telemetry, versionControl });
       }
       case "trigger_task": {
         const task = triggerDetachedScheduledUpdate();
+        await appendAuditLog({
+          actorId: auth.session.userId,
+          actor: auth.session.name,
+          role: "admin",
+          category: "admin",
+          action: "SYSTEM_AUTOUPDATE_TRIGGERED",
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          severity: "warning",
+          details: "اجرای دستی آپدیت فوری سیستم توسط مدیر کل",
+        });
         const state = readUpdaterState();
         const telemetry = getServerTelemetry();
-        return NextResponse.json({ ok: true, task, state, telemetry });
+        const versionControl = await getVersionControlOverview(false);
+        return NextResponse.json({ ok: true, task, state, telemetry, versionControl });
+      }
+      case "rollback": {
+        const rollback = triggerRollbackTask();
+        await appendAuditLog({
+          actorId: auth.session.userId,
+          actor: auth.session.name,
+          role: "admin",
+          category: "security",
+          action: "SYSTEM_ROLLBACK_TRIGGERED",
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          severity: "critical",
+          details: rollback.message,
+        });
+        const state = readUpdaterState();
+        const telemetry = getServerTelemetry();
+        const versionControl = await getVersionControlOverview(true);
+        return NextResponse.json({
+          ok: rollback.started,
+          message: rollback.message,
+          state,
+          telemetry,
+          versionControl,
+        });
       }
       case "update": {
         const result = await performUpdate();

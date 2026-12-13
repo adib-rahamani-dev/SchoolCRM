@@ -33,6 +33,7 @@ import {
   type AiPendingAction,
   type AiQueuedMessage,
   type AiStudySession,
+  type MuseHealthState,
   type ExamAutosaveState,
   type QuestionBankItem,
   type ReportCardShare,
@@ -200,6 +201,7 @@ export interface SchoolDbData {
   aiAgentConfig?: AiAgentConfig;
   aiChatHistories?: Record<string, AiChatMessage[]>;
   aiMessageQueue?: AiQueuedMessage[];
+  museHealth?: MuseHealthState;
   aiPendingActions?: Record<string, AiPendingAction>;
   aiCounselingPlans?: AiCounselingPlan[];
   aiStudySessions?: AiStudySession[];
@@ -419,6 +421,9 @@ export function hydrateDb(parsed: Partial<SchoolDbData>): SchoolDbData {
     aiMessageQueue: Array.isArray(parsed.aiMessageQueue)
       ? parsed.aiMessageQueue
       : [],
+    museHealth: isPlainObject(parsed.museHealth)
+      ? (parsed.museHealth as unknown as MuseHealthState)
+      : undefined,
     aiCounselingPlans: Array.isArray(parsed.aiCounselingPlans)
       ? parsed.aiCounselingPlans
       : [],

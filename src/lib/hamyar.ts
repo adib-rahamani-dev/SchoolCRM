@@ -1,4 +1,5 @@
 // Server-only Hamyar Organization API client (https://class.redt.pro/api/v1)
+import { recordSystemError } from "@/lib/errorMonitor";
 
 const HAMYAR_API_BASE =
   process.env.HAMYAR_API_BASE || "https://class.redt.pro/api/v1";
@@ -55,15 +56,28 @@ export async function hamyarFetch<T>(
 
     const json = (await res.json()) as T & { error?: string };
     if (!res.ok) {
+      const errMsg = json.error || `خطای سرویس همیار (کد ${res.status})`;
+      recordSystemError({
+        source: "hamyar",
+        statusCode: res.status,
+        message: errMsg,
+        path,
+      });
       return {
         ok: false,
         status: res.status,
-        error: json.error || `خطای سرویس همیار (کد ${res.status})`,
+        error: errMsg,
       };
     }
 
     return { ok: true, status: res.status, data: json };
   } catch {
+    recordSystemError({
+      source: "hamyar",
+      statusCode: 502,
+      message: "عدم دسترسی به سرور کلاس آنلاین همیار (class.redt.pro).",
+      path,
+    });
     return {
       ok: false,
       status: 502,
